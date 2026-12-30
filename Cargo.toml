@@ -1,0 +1,109 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core-types",
+    "crates/core-db",
+    "crates/core-net",
+    "crates/core-storage",
+    "crates/core-java",
+    "crates/core-auth",
+    "crates/core-installer",
+    "crates/core-modplatform",
+    "crates/core-launcher",
+    "crates/core-p2p",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/Morphling0717/MorphCraft"
+authors = ["MorphCraft Contributors"]
+
+[workspace.lints.clippy]
+large_futures = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[workspace.dependencies]
+# Internal workspace crates
+core-types = { path = "crates/core-types" }
+core-db = { path = "crates/core-db" }
+core-net = { path = "crates/core-net" }
+core-storage = { path = "crates/core-storage" }
+core-java = { path = "crates/core-java" }
+core-auth = { path = "crates/core-auth" }
+core-installer = { path = "crates/core-installer" }
+core-modplatform = { path = "crates/core-modplatform" }
+core-launcher = { path = "crates/core-launcher" }
+core-p2p = { path = "crates/core-p2p" }
+
+# Async & concurrency
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+socket2 = "0.6"
+futures-util = "0.3"
+bytes = "1"
+dashmap = "6"
+parking_lot = "0.12"
+
+# Serialization & strong IPC typing (Phase 0 locked combination)
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+specta = { version = "=2.0.0-rc.29", features = ["derive"] }
+specta-typescript = "=0.0.16"
+tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
+
+# Tauri v2 & updater
+tauri = { version = "2.13" }
+tauri-build = { version = "2.8" }
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy", "zip"] }
+
+# Database
+sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros"] }
+
+# Networking & TLS (shared `ring` rustls provider with tauri-plugin-updater; zero OpenSSL / aws-lc-rs friction)
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "charset", "http2", "system-proxy", "socks", "json", "form", "stream", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+url = "2.5"
+
+# Hashing, crypto & secure credential storage
+blake3 = "1.8"
+sha1 = "0.11"
+sha2 = "0.11"
+md-5 = "0.11"
+hex = "0.4"
+base64 = "0.22"
+zeroize = { version = "1.8", features = ["derive"] }
+chacha20poly1305 = "0.10"
+rand = "0.8"
+keyring = { version = "3.6", default-features = false, features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
+
+# Archives, text encodings & OS probes
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1.1"
+tar = "0.4"
+zstd = { version = "0.13", default-features = false }
+toml = "0.8"
+json5 = "0.4"
+regex = "1.11"
+quick-xml = "0.37"
+encoding_rs = "0.8"
+sysinfo = { version = "0.35", default-features = false, features = ["system"] }
+winreg = "0.56"
+
+# Diagnostics, filesystem & security utilities
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2"
+uuid = { version = "1", features = ["v7", "serde"] }
+directories = "6"
+dunce = "1"
+fs4 = "0.13"
+tempfile = "3"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

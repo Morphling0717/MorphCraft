@@ -1,0 +1,159 @@
+name: MorphCraft CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint-and-test:
+    name: Format, Clippy, Rust Tests & Frontend Check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Frontend TypeScript check, lint & production build
+        run: |
+          pnpm run typecheck
+          pnpm run lint
+          pnpm run build
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Rust tests (and verify bindings export)
+        run: cargo test --workspace
+
+      - name: Verify TypeScript IPC bindings have zero drift
+        run: git diff --exit-code -- src/bindings.ts
+
+      - name: Run Clippy (default features)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Clippy (standalone custom-protocol feature)
+        run: cargo clippy --workspace --all-targets --features morphcraft-tauri/custom-protocol -- -D warnings
+
+  unix-clippy-and-test:
+    name: Linux Unix-Path Clippy & Rust Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust tests on Linux (Unix paths)
+        run: |
+          mkdir -p dist && echo "<!doctype html>" > dist/index.html
+          cargo test --workspace
+
+      - name: Run Clippy on Linux (Unix paths)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  cross-platform-build:
+    name: Build (${{ matrix.label }})
+    needs: [lint-and-test, unix-clippy-and-test]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - label: Windows ARM64
+            os: windows-latest
+            target: aarch64-pc-windows-msvc
+          - label: macOS Universal
+            os: macos-latest
+            target: universal-apple-darwin
+          - label: Linux x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target == 'universal-apple-darwin' && 'x86_64-apple-darwin,aarch64-apple-darwin' || matrix.target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies & build dist
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Setup MSVC ARM64 cross-compilation environment
+        if: matrix.target == 'aarch64-pc-windows-msvc'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64_arm64
+
+      - name: Build Tauri binary
+        env:
+          MORPHCRAFT_MS_CLIENT_ID: ${{ secrets.MORPHCRAFT_MS_CLIENT_ID }}
+          MORPHCRAFT_CURSEFORGE_API_KEY: ${{ secrets.MORPHCRAFT_CURSEFORGE_API_KEY }}
+        run: |
+          if [ "${{ matrix.target }}" = "universal-apple-darwin" ]; then
+            MACOSX_DEPLOYMENT_TARGET="10.15" cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --target x86_64-apple-darwin
+            MACOSX_DEPLOYMENT_TARGET="11.0" cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --target aarch64-apple-darwin
+          else
+            cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --target ${{ matrix.target }}
+          fi
+        shell: bash

@@ -1,0 +1,62 @@
+[package]
+name = "morphcraft-tauri"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "morphcraft_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "morphcraft"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[features]
+# Enables embedded `../dist` assets for standalone / production builds (passed automatically by `tauri build` or `--features custom-protocol`).
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+base64.workspace = true
+blake3.workspace = true
+core-auth.workspace = true
+core-db.workspace = true
+core-installer.workspace = true
+core-java.workspace = true
+core-launcher.workspace = true
+core-modplatform.workspace = true
+core-net.workspace = true
+core-p2p.workspace = true
+core-storage.workspace = true
+core-types.workspace = true
+dunce.workspace = true
+flate2.workspace = true
+fs4.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+specta.workspace = true
+specta-typescript.workspace = true
+tauri.workspace = true
+tauri-plugin-updater.workspace = true
+tauri-specta.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true
+zip.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,30 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+
+# Frontend / Node / pnpm
+/node_modules/
+/dist/
+/dist-ssr/
+*.local
+
+# Local Secrets & Environment Overrides (PCL ModSecret style compile-time injection)
+.env
+.env.*
+!.env.example
+
+# MorphCraft Portable Runtime Data & Logs
+/launcher_data/
+/portable.flag
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.log
+
+# OS & Editor Artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json

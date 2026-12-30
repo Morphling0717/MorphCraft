@@ -1,0 +1,62 @@
+[
+  {
+    "mcVersion": "1.12.2",
+    "version": "1.12.2-SNAPSHOT",
+    "tweakClass": "com.mumfrey.liteloader.launch.LiteLoaderTweaker",
+    "libraries": [
+      { "name": "com.mumfrey:liteloader:1.12.2-SNAPSHOT", "url": "http://dl.liteloader.com/versions/" },
+      { "name": "net.minecraft:launchwrapper:1.12" },
+      { "name": "org.ow2.asm:asm-all:5.2", "url": "https://repo1.maven.org/maven2/" }
+    ]
+  },
+  {
+    "mcVersion": "1.12",
+    "version": "1.12-SNAPSHOT",
+    "tweakClass": "com.mumfrey.liteloader.launch.LiteLoaderTweaker",
+    "libraries": [
+      { "name": "com.mumfrey:liteloader:1.12-SNAPSHOT", "url": "http://dl.liteloader.com/versions/" },
+      { "name": "net.minecraft:launchwrapper:1.12" },
+      { "name": "org.ow2.asm:asm-all:5.2", "url": "https://repo1.maven.org/maven2/" }
+    ]
+  },
+  {
+    "mcVersion": "1.11.2",
+    "version": "1.11.2-SNAPSHOT",
+    "tweakClass": "com.mumfrey.liteloader.launch.LiteLoaderTweaker",
+    "libraries": [
+      { "name": "com.mumfrey:liteloader:1.11.2-SNAPSHOT", "url": "http://dl.liteloader.com/versions/" },
+      { "name": "net.minecraft:launchwrapper:1.12" },
+      { "name": "org.ow2.asm:asm-all:5.0.3", "url": "https://repo1.maven.org/maven2/" }
+    ]
+  },
+  {
+    "mcVersion": "1.10.2",
+    "version": "1.10.2-SNAPSHOT",
+    "tweakClass": "com.mumfrey.liteloader.launch.LiteLoaderTweaker",
+    "libraries": [
+      { "name": "com.mumfrey:liteloader:1.10.2-SNAPSHOT", "url": "http://dl.liteloader.com/versions/" },
+      { "name": "net.minecraft:launchwrapper:1.12" },
+      { "name": "org.ow2.asm:asm-all:5.0.3", "url": "https://repo1.maven.org/maven2/" }
+    ]
+  },
+  {
+    "mcVersion": "1.8.9",
+    "version": "1.8.9-SNAPSHOT",
+    "tweakClass": "com.mumfrey.liteloader.launch.LiteLoaderTweaker",
+    "libraries": [
+      { "name": "com.mumfrey:liteloader:1.8.9-SNAPSHOT", "url": "http://dl.liteloader.com/versions/" },
+      { "name": "net.minecraft:launchwrapper:1.12" },
+      { "name": "org.ow2.asm:asm-all:5.0.3", "url": "https://repo1.maven.org/maven2/" }
+    ]
+  },
+  {
+    "mcVersion": "1.7.10",
+    "version": "1.7.10_04",
+    "tweakClass": "com.mumfrey.liteloader.launch.LiteLoaderTweaker",
+    "libraries": [
+      { "name": "com.mumfrey:liteloader:1.7.10", "url": "http://dl.liteloader.com/versions/" },
+      { "name": "net.minecraft:launchwrapper:1.11" },
+      { "name": "org.ow2.asm:asm-all:5.0.3", "url": "https://repo1.maven.org/maven2/" }
+    ]
+  }
+]

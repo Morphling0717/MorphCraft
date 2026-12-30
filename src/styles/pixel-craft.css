@@ -1,0 +1,359 @@
+/* Pure Minecraft Pixel-Mechanical Design System — Living Voxel Basecamp */
+
+:root {
+  --camp-sky-top: #090d18;
+  --camp-sky-mid: #121a2d;
+  --camp-sky-bot: #1c2233;
+  --mc-panel-bg: #1c1e26;
+  --mc-panel-surface: #252833;
+  --mc-panel-inset: #13151b;
+  --mc-border-outer: #07080c;
+  --mc-bevel-hi: rgba(255, 255, 255, 0.16);
+  --mc-bevel-lo: rgba(0, 0, 0, 0.56);
+  --mc-text: #f5f3ed;
+  --mc-text-muted: rgba(245, 243, 237, 0.68);
+  --mc-text-dim: rgba(245, 243, 237, 0.44);
+}
+
+body[data-camp-day="true"] {
+  --camp-sky-top: #4b86d4;
+  --camp-sky-mid: #7fb2ee;
+  --camp-sky-bot: #b9d7f7;
+}
+
+.mc-pixelated {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Pixel-stepped chamfered silhouette (2px / 4px stair-step corners) */
+.mc-step-cut {
+  clip-path: polygon(
+    0 4px, 4px 4px, 4px 0,
+    calc(100% - 4px) 0, calc(100% - 4px) 4px, 100% 4px,
+    100% calc(100% - 4px), calc(100% - 4px) calc(100% - 4px), calc(100% - 4px) 100%,
+    4px 100%, 4px calc(100% - 4px), 0 calc(100% - 4px)
+  );
+}
+
+/* Root Full-Window Basecamp Theater Stage */
+.mc-camp-root {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  color: var(--mc-text);
+  background: linear-gradient(
+    180deg,
+    var(--camp-sky-top) 0%,
+    var(--camp-sky-mid) 56%,
+    var(--camp-sky-bot) 100%
+  );
+  transition: background 420ms ease;
+}
+
+/* Crisp Architectural Stone Slab Panel (Zero Border Radius + Double Pixel Bevel) */
+.mc-slab {
+  border-radius: 0;
+  background-color: var(--mc-panel-bg);
+  border: 2px solid var(--mc-border-outer);
+  box-shadow:
+    inset 2px 2px 0 0 var(--mc-bevel-hi),
+    inset -2px -2px 0 0 var(--mc-bevel-lo),
+    0 8px 0 0 rgba(5, 6, 9, 0.52);
+}
+
+.mc-slab-inset {
+  border-radius: 0;
+  background-color: var(--mc-panel-inset);
+  border: 2px solid var(--mc-border-outer);
+  box-shadow:
+    inset 2px 2px 0 0 rgba(0, 0, 0, 0.65),
+    inset -2px -2px 0 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Tactile 3D Pixel-Mechanical Push-Button (physically depresses on click) */
+.mc-btn-3d {
+  position: relative;
+  border-radius: 0;
+  background-color: var(--mc-panel-surface);
+  color: var(--mc-text);
+  border: 2px solid var(--mc-border-outer);
+  box-shadow:
+    inset 2px 2px 0 0 rgba(255, 255, 255, 0.18),
+    inset -2px -2px 0 0 rgba(0, 0, 0, 0.44),
+    0 4px 0 0 var(--mc-border-outer);
+  transform: translateY(0);
+  transition:
+    transform 65ms cubic-bezier(0.2, 0.9, 0.3, 1),
+    box-shadow 65ms cubic-bezier(0.2, 0.9, 0.3, 1),
+    background-color 120ms ease,
+    filter 120ms ease;
+  cursor: pointer;
+}
+
+.mc-btn-3d:hover:not(:disabled) {
+  background-color: #2f3342;
+  filter: brightness(1.07);
+}
+
+.mc-btn-3d:active:not(:disabled),
+.mc-btn-3d.is-pressed {
+  transform: translateY(3px);
+  box-shadow:
+    inset 2px 2px 0 0 rgba(0, 0, 0, 0.38),
+    inset -1px -1px 0 0 rgba(255, 255, 255, 0.1),
+    0 1px 0 0 var(--mc-border-outer);
+}
+
+.mc-btn-3d:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Heavy Hero Ignition Lever Button ("▶ 启动游戏") */
+.mc-btn-launch {
+  position: relative;
+  border-radius: 0;
+  background-color: var(--mc-accent);
+  color: #07110c;
+  border: 2px solid #050709;
+  box-shadow:
+    inset 3px 3px 0 0 rgba(255, 255, 255, 0.38),
+    inset -3px -3px 0 0 rgba(0, 0, 0, 0.28),
+    0 6px 0 0 color-mix(in srgb, var(--mc-accent) 42%, #050709),
+    0 8px 0 2px #050709,
+    0 16px 28px rgba(0, 0, 0, 0.48);
+  transform: translateY(0);
+  transition:
+    transform 70ms cubic-bezier(0.2, 0.9, 0.3, 1),
+    box-shadow 70ms cubic-bezier(0.2, 0.9, 0.3, 1),
+    filter 120ms ease;
+  cursor: pointer;
+}
+
+.mc-btn-launch:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.mc-btn-launch:active:not(:disabled) {
+  transform: translateY(5px);
+  box-shadow:
+    inset 2px 2px 0 0 rgba(0, 0, 0, 0.24),
+    0 1px 0 0 color-mix(in srgb, var(--mc-accent) 42%, #050709),
+    0 3px 0 2px #050709,
+    0 6px 12px rgba(0, 0, 0, 0.4);
+}
+
+.mc-btn-launch.is-stop {
+  background-color: #e11d48;
+  color: #ffffff;
+  box-shadow:
+    inset 3px 3px 0 0 rgba(255, 255, 255, 0.32),
+    inset -3px -3px 0 0 rgba(0, 0, 0, 0.32),
+    0 6px 0 0 #881337,
+    0 8px 0 2px #050709,
+    0 16px 28px rgba(0, 0, 0, 0.48);
+}
+
+.mc-btn-launch.is-pending {
+  background-color: #f59e0b;
+  color: #140e02;
+  box-shadow:
+    inset 3px 3px 0 0 rgba(255, 255, 255, 0.38),
+    inset -3px -3px 0 0 rgba(0, 0, 0, 0.28),
+    0 6px 0 0 #92400e,
+    0 8px 0 2px #050709,
+    0 16px 28px rgba(0, 0, 0, 0.48);
+}
+
+/* Classic Minecraft 9-Slot Hotbar Cartridge Bar */
+.mc-hotbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 0;
+  background-color: rgba(20, 22, 28, 0.94);
+  border: 2px solid #06070a;
+  box-shadow:
+    inset 2px 2px 0 0 rgba(255, 255, 255, 0.14),
+    inset -2px -2px 0 0 rgba(0, 0, 0, 0.62),
+    0 8px 0 0 rgba(4, 5, 8, 0.65),
+    0 18px 38px rgba(0, 0, 0, 0.52);
+}
+
+.mc-hotbar-slot {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  border-radius: 0;
+  background-color: #15171e;
+  border: 2px solid #090a0e;
+  box-shadow:
+    inset 2px 2px 0 0 rgba(0, 0, 0, 0.72),
+    inset -2px -2px 0 0 rgba(255, 255, 255, 0.1);
+  transition:
+    transform 110ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 120ms ease,
+    box-shadow 120ms ease;
+  cursor: pointer;
+}
+
+.mc-hotbar-slot:hover {
+  background-color: #222633;
+}
+
+.mc-hotbar-slot.is-selected {
+  z-index: 4;
+  transform: translateY(-4px);
+  background-color: #282d3d;
+  border-color: #f8fafc;
+  box-shadow:
+    0 0 0 2px #050608,
+    inset 0 0 0 2px var(--mc-accent),
+    0 6px 0 0 #050608;
+}
+
+/* Hotbar floating item-name banner (just like switching slots in Minecraft!) */
+@keyframes mc-hotbar-toast {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.mc-hotbar-tooltip {
+  animation: mc-hotbar-toast 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Floating 3D Camp Station Entity Nameplate */
+.mc-nameplate {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  border-radius: 0;
+  padding: 5px 10px;
+  background-color: rgba(11, 13, 19, 0.88);
+  border: 2px solid #06070a;
+  box-shadow:
+    inset 1px 1px 0 0 rgba(255, 255, 255, 0.16),
+    0 4px 0 0 rgba(0, 0, 0, 0.55);
+  transition:
+    opacity 380ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+
+.mc-nameplate.is-hovered,
+.mc-nameplate:hover {
+  transform: translate(-50%, calc(-100% - 5px));
+  background-color: rgba(18, 22, 31, 0.96);
+  border-color: var(--mc-accent);
+  box-shadow:
+    0 0 0 2px #050608,
+    0 6px 0 0 rgba(0, 0, 0, 0.65);
+}
+
+/* Fourth-Wall Screen-Glass Knock Pixel Shockwave Ring */
+@keyframes mc-glass-knock {
+  0% {
+    width: 18px;
+    height: 18px;
+    opacity: 1;
+    border-width: 4px;
+  }
+  100% {
+    width: 136px;
+    height: 136px;
+    opacity: 0;
+    border-width: 2px;
+  }
+}
+
+.mc-knock-ripple {
+  position: fixed;
+  pointer-events: none;
+  z-index: 60;
+  transform: translate(-50%, -50%);
+  border-style: solid;
+  border-color: #fef08a;
+  box-shadow:
+    0 0 0 2px rgba(0, 0, 0, 0.65),
+    inset 0 0 0 2px rgba(250, 204, 21, 0.45);
+  animation: mc-glass-knock 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Segmented Minecraft XP-Bar Download Progress Strip */
+.mc-xp-bar {
+  position: relative;
+  height: 10px;
+  background-color: #0f1218;
+  border: 2px solid #050608;
+  overflow: hidden;
+}
+
+.mc-xp-bar-fill {
+  height: 100%;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--mc-accent) 0px,
+    var(--mc-accent) 10px,
+    color-mix(in srgb, var(--mc-accent) 68%, #000000) 10px,
+    color-mix(in srgb, var(--mc-accent) 68%, #000000) 12px
+  );
+  transition: width 180ms ease;
+}
+
+/* Slim Pixel Scrollbar */
+.mc-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
+}
+
+.mc-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.mc-scrollbar::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.24);
+}
+
+.mc-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.24);
+  border-radius: 0;
+}
+
+/* Diegetic Left-Sliding Workbench Drawer */
+@keyframes mc-piston-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(-28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.mc-workbench-drawer {
+  animation: mc-piston-slide-in 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Enforce zero-SaaS pixel-mechanical corners inside Workbench Drawers & Modals
+   while preserving small circular status LEDs (`rounded-full` under 14px stays round) */
+.mc-pixel-scope :is(
+    .rounded-lg,
+    .rounded-xl,
+    .rounded-2xl,
+    .rounded-3xl,
+    .rounded-md
+  ) {
+  border-radius: 0 !important;
+}
