@@ -135,11 +135,23 @@ mod win32_impl {
                     .iter()
                     .find(|&&hkl| (hkl as usize & 0xFFFF) == LANG_EN_US)
                 {
-                    let shared_ephemeral = EPHEMERAL_ENG_REFCOUNT
-                        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
-                            (c > 0).then_some(c + 1)
-                        })
-                        .is_ok();
+                    let shared_ephemeral = {
+                        let mut cur = EPHEMERAL_ENG_REFCOUNT.load(Ordering::Acquire);
+                        loop {
+                            if cur == 0 {
+                                break false;
+                            }
+                            match EPHEMERAL_ENG_REFCOUNT.compare_exchange_weak(
+                                cur,
+                                cur + 1,
+                                Ordering::AcqRel,
+                                Ordering::Acquire,
+                            ) {
+                                Ok(_) => break true,
+                                Err(actual) => cur = actual,
+                            }
+                        }
+                    };
                     return Some(Self {
                         original_hkl,
                         eng_hkl: preinstalled_eng,

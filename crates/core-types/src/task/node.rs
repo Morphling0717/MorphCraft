@@ -10,6 +10,33 @@ use crate::error::{AppError, AppResult};
 use crate::safe_num::SafeJsUint;
 use crate::task::{SubtaskSnapshot, TaskKind, TaskSnapshot, TaskStatus, unix_timestamp_ms};
 
+#[inline]
+fn atomic_saturating_sub_u64(atom: &AtomicU64, delta: u64) {
+    let mut cur = atom.load(Ordering::Relaxed);
+    while let Err(actual) = atom.compare_exchange_weak(
+        cur,
+        cur.saturating_sub(delta),
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+    ) {
+        cur = actual;
+    }
+}
+
+#[inline]
+fn atomic_transition_u8(atom: &AtomicU8, mut map: impl FnMut(u8) -> Option<u8>) -> bool {
+    let mut cur = atom.load(Ordering::Acquire);
+    loop {
+        let Some(next) = map(cur) else {
+            return false;
+        };
+        match atom.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
 struct SubtaskAtomics {
     id: u32,
     label: String,
@@ -153,11 +180,7 @@ impl TaskNode {
         if delta == 0 {
             return;
         }
-        let _ = self
-            .completed_bytes
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-                Some(v.saturating_sub(delta))
-            });
+        atomic_saturating_sub_u64(&self.completed_bytes, delta);
         let current = self.completed_bytes.load(Ordering::Relaxed);
         self.speed_state.lock().last_bytes = current;
         self.mark_dirty();
@@ -197,11 +220,7 @@ impl TaskNode {
             return;
         }
         if let Some(sub) = self.subtasks.read().get(subtask_index) {
-            let _ = sub
-                .completed_bytes
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-                    Some(v.saturating_sub(delta))
-                });
+            atomic_saturating_sub_u64(&sub.completed_bytes, delta);
         }
         self.rollback_bytes(delta);
     }
@@ -221,11 +240,7 @@ impl TaskNode {
 
     #[inline]
     pub fn dec_active_workers(&self) {
-        let _ = self
-            .active_workers
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-                Some(v.saturating_sub(1))
-            });
+        atomic_saturating_sub_u64(&self.active_workers, 1);
         self.mark_dirty();
     }
 
@@ -237,11 +252,7 @@ impl TaskNode {
 
     #[inline]
     pub fn dec_temp_artifacts(&self) {
-        let _ = self
-            .temp_artifacts_count
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-                Some(v.saturating_sub(1))
-            });
+        atomic_saturating_sub_u64(&self.temp_artifacts_count, 1);
         self.mark_dirty();
     }
 
@@ -286,17 +297,14 @@ impl TaskNode {
     }
 
     pub fn request_cancel(&self) -> bool {
-        let swapped = self
-            .status
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
-                let cur = TaskStatus::from_u8(raw);
-                if cur.is_terminal() || cur == TaskStatus::Canceling {
-                    None
-                } else {
-                    Some(TaskStatus::Canceling as u8)
-                }
-            })
-            .is_ok();
+        let swapped = atomic_transition_u8(&self.status, |raw| {
+            let cur = TaskStatus::from_u8(raw);
+            if cur.is_terminal() || cur == TaskStatus::Canceling {
+                None
+            } else {
+                Some(TaskStatus::Canceling as u8)
+            }
+        });
         if !swapped {
             return false;
         }
@@ -331,16 +339,13 @@ impl TaskNode {
     }
 
     pub fn mark_completed(&self, summary: impl Into<String>) {
-        let transitioned = self
-            .status
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
-                if TaskStatus::from_u8(raw).is_terminal() {
-                    None
-                } else {
-                    Some(TaskStatus::Completed as u8)
-                }
-            })
-            .is_ok();
+        let transitioned = atomic_transition_u8(&self.status, |raw| {
+            if TaskStatus::from_u8(raw).is_terminal() {
+                None
+            } else {
+                Some(TaskStatus::Completed as u8)
+            }
+        });
         if !transitioned {
             return;
         }
@@ -362,16 +367,13 @@ impl TaskNode {
     }
 
     pub fn mark_canceled(&self, summary: impl Into<String>) {
-        let transitioned = self
-            .status
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
-                if TaskStatus::from_u8(raw).is_terminal() {
-                    None
-                } else {
-                    Some(TaskStatus::Canceled as u8)
-                }
-            })
-            .is_ok();
+        let transitioned = atomic_transition_u8(&self.status, |raw| {
+            if TaskStatus::from_u8(raw).is_terminal() {
+                None
+            } else {
+                Some(TaskStatus::Canceled as u8)
+            }
+        });
         if !transitioned {
             return;
         }
@@ -389,16 +391,13 @@ impl TaskNode {
     }
 
     pub fn mark_failed(&self, err: impl Into<String>) {
-        let transitioned = self
-            .status
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
-                if TaskStatus::from_u8(raw).is_terminal() {
-                    None
-                } else {
-                    Some(TaskStatus::Failed as u8)
-                }
-            })
-            .is_ok();
+        let transitioned = atomic_transition_u8(&self.status, |raw| {
+            if TaskStatus::from_u8(raw).is_terminal() {
+                None
+            } else {
+                Some(TaskStatus::Failed as u8)
+            }
+        });
         if !transitioned {
             return;
         }

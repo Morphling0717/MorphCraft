@@ -121,6 +121,8 @@ export const commands = {
 	previewP2pEnvironmentSyncCmd: (targetInstanceId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<P2pSyncPreviewDto_Serialize>("preview_p2p_environment_sync_cmd", { targetInstanceId }, options),
 	executeP2pEnvironmentSyncCmd: (req: ExecuteP2pSyncReq_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<P2pSyncResultDto_Serialize>("execute_p2p_environment_sync_cmd", { req }, options),
 	launchInstanceIntoP2pRoomCmd: (instanceId: string, accountId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<RunningInstanceInfo>("launch_instance_into_p2p_room_cmd", { instanceId, accountId }, options),
+	getVisualBootstrapStatusCmd: (options?: InvokeOptions) => __TAURI_INVOKE<VisualBootstrapStatusDto_Serialize>("get_visual_bootstrap_status_cmd", undefined, options),
+	runVisualBootstrapCmd: (options?: InvokeOptions) => __TAURI_INVOKE<VisualBootstrapStatusDto_Serialize>("run_visual_bootstrap_cmd", undefined, options),
 	getMcNativeTexturesCmd: (instanceId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<McNativeTexturePackDto>("get_mc_native_textures_cmd", { instanceId }, options),
 	listInstancesVisualMediaCmd: (options?: InvokeOptions) => __TAURI_INVOKE<InstanceVisualMediaDto_Serialize[]>("list_instances_visual_media_cmd", undefined, options),
 	getAccountSkinAvatarCmd: (accountId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AccountSkinAvatarDto_Serialize>("get_account_skin_avatar_cmd", { accountId }, options),
@@ -2212,6 +2214,18 @@ export type VersionCatalog_Serialize = {
 };
 
 export type VersionCategory = "release" | "snapshot" | "aprilFools" | "oldBeta" | "oldAlpha";
+
+export type VisualBootstrapStatusDto = VisualBootstrapStatusDto_Serialize | VisualBootstrapStatusDto_Deserialize;
+
+export type VisualBootstrapStatusDto_Deserialize = {
+	ready: boolean,
+	sourceLabel?: string | null,
+};
+
+export type VisualBootstrapStatusDto_Serialize = {
+	ready: boolean,
+	sourceLabel: string | null,
+};
 
 export type WorldSavePreviewDto = WorldSavePreviewDto_Serialize | WorldSavePreviewDto_Deserialize;
 

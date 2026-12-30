@@ -22,11 +22,15 @@ pub struct AccountClaimGuard {
 
 impl Drop for AccountClaimGuard {
     fn drop(&mut self) {
-        let _ = self
-            .counter
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| {
-                Some(v.saturating_sub(1))
-            });
+        let mut cur = self.counter.load(Ordering::Acquire);
+        while let Err(actual) = self.counter.compare_exchange_weak(
+            cur,
+            cur.saturating_sub(1),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            cur = actual;
+        }
     }
 }
 

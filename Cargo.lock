@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "core-auth"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -691,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "core-db"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "core-types",
  "serde",
@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "core-installer"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "core-db",
@@ -780,7 +780,7 @@ dependencies = [
 
 [[package]]
 name = "core-java"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "core-db",
  "core-net",
@@ -804,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "core-launcher"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "core-auth",
  "core-db",
@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "core-modplatform"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "core-db",
  "core-installer",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "core-net"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "bytes",
  "core-types",
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "core-p2p"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "core-db",
  "core-installer",
@@ -934,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "core-storage"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "core-db",
@@ -963,7 +963,7 @@ dependencies = [
 
 [[package]]
 name = "core-types"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "dashmap",
  "directories",
@@ -2793,7 +2793,7 @@ dependencies = [
 
 [[package]]
 name = "morphcraft-tauri"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -2810,9 +2810,13 @@ dependencies = [
  "dunce",
  "flate2",
  "fs4",
+ "hex",
  "parking_lot",
+ "reqwest",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
  "specta",
  "specta-typescript",
  "tauri",

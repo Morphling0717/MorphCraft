@@ -171,7 +171,10 @@ pub fn arg_references_dir_on_component_boundary(raw_arg: &str, target_dir: &Path
         return true;
     }
     if let Some((_, rhs)) = raw_arg.split_once('=') {
-        let sep = if cfg!(target_os = "windows") {
+        if check_candidate(rhs) {
+            return true;
+        }
+        let sep = if cfg!(target_os = "windows") || rhs.contains(';') {
             ';'
         } else {
             ':'

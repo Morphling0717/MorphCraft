@@ -153,6 +153,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::multiplayer::execute_p2p_environment_sync_cmd,
         commands::multiplayer::launch_instance_into_p2p_room_cmd,
         // Native Minecraft block textures, instance screenshots/world icons & 3D skin avatars
+        commands::visuals::get_visual_bootstrap_status_cmd,
+        commands::visuals::run_visual_bootstrap_cmd,
         commands::visuals::get_mc_native_textures_cmd,
         commands::visuals::list_instances_visual_media_cmd,
         commands::visuals::get_account_skin_avatar_cmd,

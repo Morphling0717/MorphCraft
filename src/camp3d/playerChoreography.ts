@@ -89,7 +89,7 @@ export class PlayerChoreographer {
   constructor(props: CharacterVoxelProps) {
     this.player.scale.setScalar(1 / 16);
     this.player.position.set(0, 24 / 16, 0);
-    this.player.skin.visible = true;
+    this.player.skin.visible = false;
     this.player.backEquipment = null;
 
     this.player.skin.rightArm.add(

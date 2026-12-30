@@ -182,6 +182,11 @@ export function useAppSubscriptions({
         )
       ) {
         void queryClient.invalidateQueries({ queryKey: ["instances"] });
+        if (frame.updated.some((t) => t.status === "completed")) {
+          void queryClient.invalidateQueries({ queryKey: ["mc-native-textures"] });
+          void queryClient.invalidateQueries({ queryKey: ["account-skin-avatar"] });
+          void queryClient.invalidateQueries({ queryKey: ["instances-visual-media"] });
+        }
       }
     };
 

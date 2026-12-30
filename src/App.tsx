@@ -10,6 +10,7 @@ import {
 } from "./bindings";
 import { CampStationNameplates } from "./camp-ui/CampStationNameplates";
 import { CampWorkbenchDrawer } from "./camp-ui/CampWorkbenchDrawer";
+import { FirstLaunchInitModal } from "./camp-ui/FirstLaunchInitModal";
 import { HotbarCartridgeBar } from "./camp-ui/HotbarCartridgeBar";
 import { RightHeroPedestalHud } from "./camp-ui/RightHeroPedestalHud";
 import { BasecampSceneCanvas } from "./camp3d/BasecampSceneCanvas";
@@ -112,10 +113,18 @@ export function App() {
     accountsQuery.data?.[0] ??
     null;
 
+  const visualBootstrapQuery = useQuery({
+    queryKey: ["visual-bootstrap-status"],
+    queryFn: () => commands.getVisualBootstrapStatusCmd(),
+    staleTime: Infinity,
+  });
+  const visualBootstrapReady = visualBootstrapQuery.data?.ready === true;
+
   const mcTexturesQuery = useQuery({
     queryKey: ["mc-native-textures", selectedInstance?.id ?? null],
     queryFn: () =>
       commands.getMcNativeTexturesCmd(selectedInstance?.id ?? null),
+    enabled: visualBootstrapReady,
     staleTime: 60_000,
   });
   const visualMediaQuery = useQuery({
@@ -126,8 +135,13 @@ export function App() {
   const skinAvatarQuery = useQuery({
     queryKey: ["account-skin-avatar", activeAccount?.id ?? null],
     queryFn: () => commands.getAccountSkinAvatarCmd(activeAccount?.id ?? null),
+    enabled: visualBootstrapReady,
     staleTime: 120_000,
   });
+  const stageVisualsReady =
+    visualBootstrapReady &&
+    Boolean(mcTexturesQuery.data) &&
+    Boolean(skinAvatarQuery.data);
 
   const visualMediaById = useMemo(() => {
     const map = new Map<string, InstanceVisualMediaDto_Serialize>();
@@ -175,24 +189,17 @@ export function App() {
     }
   }, [instancesQuery.data, selectedInstanceId]);
 
-  const componentsModalInstance = componentsModalInstanceId
-    ? (allInstances.find((i) => i.id === componentsModalInstanceId) ?? null)
-    : null;
-  const contentModalInstance = contentModalState
-    ? (allInstances.find((i) => i.id === contentModalState.instanceId) ?? null)
-    : null;
-  const settingsModalInstance = settingsModalInstanceId
-    ? (allInstances.find((i) => i.id === settingsModalInstanceId) ?? null)
-    : null;
-  const confirmDeleteInstance = confirmDeleteInstanceId
-    ? (allInstances.find((i) => i.id === confirmDeleteInstanceId) ?? null)
-    : null;
-  const logDrawerInstance = logDrawerInstanceId
-    ? (allInstances.find((i) => i.id === logDrawerInstanceId) ?? null)
-    : null;
+  const findInst = (id: string | null) =>
+    id ? (allInstances.find((i) => i.id === id) ?? null) : null;
+  const componentsModalInstance = findInst(componentsModalInstanceId);
+  const contentModalInstance = findInst(contentModalState?.instanceId ?? null);
+  const settingsModalInstance = findInst(settingsModalInstanceId);
+  const confirmDeleteInstance = findInst(confirmDeleteInstanceId);
+  const logDrawerInstance = findInst(logDrawerInstanceId);
 
   const hasBlockingOverlay = Boolean(
-    activeError ||
+    !stageVisualsReady ||
+      activeError ||
       activeCrashReport ||
       showNewModal ||
       modpackModalInit ||
@@ -427,35 +434,46 @@ export function App() {
       }}
       onDrop={handleWindowDrop}
     >
-      {/* Frameless Pixel-Mechanical Window Title Plaque & Controls */}
       <FramelessWindowChrome />
 
-      {/* Unified Full-Window WebGL 3D Basecamp + Fourth-Wall 3D Player Stage */}
-      <BasecampSceneCanvas
-        texturesKey={mcTexturesQuery.data?.sourceLabel ?? "boot"}
-        blocks={mcTexturesQuery.data?.blocks ?? []}
-        selectedLoaderLabel={selectedLoaderLabel}
-        skinDataUrl={skinAvatarQuery.data?.skinDataUrl ?? null}
-        capeDataUrl={skinAvatarQuery.data?.capeDataUrl ?? null}
-        slimArms={skinAvatarQuery.data?.slimArms ?? false}
-        nav={nav}
-        chestModalOpen={Boolean(contentModalInstance)}
-        isDownloading={Boolean(activeDownloadTask)}
-        isP2pActive={isP2pActive}
-        hasActiveCrash={Boolean(activeCrashReport)}
-        isGameRunning={hasRunningGame}
-        reducedMotion={reducedMotion}
-        onActivateStation={handleActivateCampStation}
-      />
+      {visualBootstrapQuery.data?.ready === false && (
+        <FirstLaunchInitModal
+          onInitialized={() => {
+            void queryClient.invalidateQueries({
+              queryKey: ["visual-bootstrap-status"],
+            });
+          }}
+        />
+      )}
 
-      {/* Projected 3D Camp Station Nameplates & Glass-Knock Pixel Shockwaves */}
-      <CampStationNameplates
-        visible={nav === "launchpad"}
-        modCount={selectedMedia?.modCount ?? 0}
-        worldCount={selectedMedia?.worldCount ?? 0}
-        p2pActive={isP2pActive}
-        onActivateStation={handleActivateCampStation}
-      />
+      {stageVisualsReady && (
+        <>
+          <BasecampSceneCanvas
+            texturesKey={mcTexturesQuery.data?.sourceLabel ?? "boot"}
+            blocks={mcTexturesQuery.data?.blocks ?? []}
+            selectedLoaderLabel={selectedLoaderLabel}
+            skinDataUrl={skinAvatarQuery.data?.skinDataUrl ?? null}
+            capeDataUrl={skinAvatarQuery.data?.capeDataUrl ?? null}
+            slimArms={skinAvatarQuery.data?.slimArms ?? false}
+            nav={nav}
+            chestModalOpen={Boolean(contentModalInstance)}
+            isDownloading={Boolean(activeDownloadTask)}
+            isP2pActive={isP2pActive}
+            hasActiveCrash={Boolean(activeCrashReport)}
+            isGameRunning={hasRunningGame}
+            reducedMotion={reducedMotion}
+            onActivateStation={handleActivateCampStation}
+          />
+
+          <CampStationNameplates
+            visible={nav === "launchpad"}
+            modCount={selectedMedia?.modCount ?? 0}
+            worldCount={selectedMedia?.worldCount ?? 0}
+            p2pActive={isP2pActive}
+            onActivateStation={handleActivateCampStation}
+          />
+        </>
+      )}
 
       {/* Safety & StickyKeys Alerts */}
       {(Boolean(
@@ -508,74 +526,78 @@ export function App() {
         />
       )}
 
-      {/* Bottom 9-Slot Minecraft Hotbar Version Cartridge Switcher */}
-      <HotbarCartridgeBar
-        visible={nav === "launchpad"}
-        instances={allInstances}
-        selectedInstance={selectedInstance}
-        visualMediaById={visualMediaById}
-        onSelectInstance={setSelectedInstanceId}
-        onOpenNewModal={() => setShowNewModal(true)}
-        onOpenLocalModpack={() => setModpackModalInit({ kind: "installLocal" })}
-        onRequestDeleteInstance={setConfirmDeleteInstanceId}
-      />
+      {stageVisualsReady && (
+        <>
+          <HotbarCartridgeBar
+            visible={nav === "launchpad"}
+            instances={allInstances}
+            selectedInstance={selectedInstance}
+            visualMediaById={visualMediaById}
+            onSelectInstance={setSelectedInstanceId}
+            onOpenNewModal={() => setShowNewModal(true)}
+            onOpenLocalModpack={() =>
+              setModpackModalInit({ kind: "installLocal" })
+            }
+            onRequestDeleteInstance={setConfirmDeleteInstanceId}
+          />
 
-      {/* Right-Side Hero 3D Player Pedestal HUD & Heavy Physical Launch Button */}
-      <RightHeroPedestalHud
-        selectedInstance={selectedInstance}
-        activeAccount={activeAccount}
-        characterName={skinAvatarQuery.data?.characterName ?? "Steve"}
-        activeDownloadTask={activeDownloadTask}
-        activeCrashReport={activeCrashReport}
-        p2pRoomState={p2pRoomState}
-        launching={
-          selectedInstance ? launchingIds.has(selectedInstance.id) : false
-        }
-        diagnosing={
-          selectedInstance ? diagnosingInstId === selectedInstance.id : false
-        }
-        geekMode={geekMode}
-        taskDrawerOpen={taskDrawerOpen}
-        onToggleTaskDrawer={() => setTaskDrawerOpen((v) => !v)}
-        onOpenAccounts={() => setNav("accounts")}
-        onOpenMultiplayer={() => setNav("multiplayer")}
-        onOpenCrashReport={() => {
-          if (selectedInstance) void handleDiagnoseInstance(selectedInstance);
-        }}
-        onLaunch={(inst) => void handleLaunch(inst)}
-        onStop={(inst) =>
-          void commands
-            .stopInstance(inst.id)
-            .then(() =>
-              queryClient.invalidateQueries({ queryKey: ["instances"] }),
-            )
-            .catch((e) => showError(normalizeCommandError(e)))
-        }
-        onInstallRuntime={(inst) =>
-          void commands
-            .installVanillaInstance(inst.id)
-            .then(() =>
-              queryClient.invalidateQueries({ queryKey: ["instances"] }),
-            )
-            .catch((e) => showError(normalizeCommandError(e)))
-        }
-        onOpenNewModal={() => setShowNewModal(true)}
-        onOpenMods={(id) =>
-          setContentModalState({ instanceId: id, tab: "mods" })
-        }
-        onOpenComponents={setComponentsModalInstanceId}
-        onOpenSettings={setSettingsModalInstanceId}
-        onOpenFolder={(inst) =>
-          void commands
-            .openInstanceFolder(inst.id, null)
-            .catch((e) => showError(normalizeCommandError(e)))
-        }
-        onOpenLogs={setLogDrawerInstanceId}
-        onDiagnose={(inst) => void handleDiagnoseInstance(inst)}
-        onUpdateModpack={(inst) =>
-          setModpackModalInit({ kind: "updateInstance", instance: inst })
-        }
-      />
+          <RightHeroPedestalHud
+            selectedInstance={selectedInstance}
+            activeAccount={activeAccount}
+            characterName={skinAvatarQuery.data?.characterName ?? "Steve"}
+            activeDownloadTask={activeDownloadTask}
+            activeCrashReport={activeCrashReport}
+            p2pRoomState={p2pRoomState}
+            launching={
+              selectedInstance ? launchingIds.has(selectedInstance.id) : false
+            }
+            diagnosing={
+              selectedInstance ? diagnosingInstId === selectedInstance.id : false
+            }
+            geekMode={geekMode}
+            taskDrawerOpen={taskDrawerOpen}
+            onToggleTaskDrawer={() => setTaskDrawerOpen((v) => !v)}
+            onOpenAccounts={() => setNav("accounts")}
+            onOpenMultiplayer={() => setNav("multiplayer")}
+            onOpenCrashReport={() => {
+              if (selectedInstance) void handleDiagnoseInstance(selectedInstance);
+            }}
+            onLaunch={(inst) => void handleLaunch(inst)}
+            onStop={(inst) =>
+              void commands
+                .stopInstance(inst.id)
+                .then(() =>
+                  queryClient.invalidateQueries({ queryKey: ["instances"] }),
+                )
+                .catch((e) => showError(normalizeCommandError(e)))
+            }
+            onInstallRuntime={(inst) =>
+              void commands
+                .installVanillaInstance(inst.id)
+                .then(() =>
+                  queryClient.invalidateQueries({ queryKey: ["instances"] }),
+                )
+                .catch((e) => showError(normalizeCommandError(e)))
+            }
+            onOpenNewModal={() => setShowNewModal(true)}
+            onOpenMods={(id) =>
+              setContentModalState({ instanceId: id, tab: "mods" })
+            }
+            onOpenComponents={setComponentsModalInstanceId}
+            onOpenSettings={setSettingsModalInstanceId}
+            onOpenFolder={(inst) =>
+              void commands
+                .openInstanceFolder(inst.id, null)
+                .catch((e) => showError(normalizeCommandError(e)))
+            }
+            onOpenLogs={setLogDrawerInstanceId}
+            onDiagnose={(inst) => void handleDiagnoseInstance(inst)}
+            onUpdateModpack={(inst) =>
+              setModpackModalInit({ kind: "updateInstance", instance: inst })
+            }
+          />
+        </>
+      )}
 
       {/* Expandable Task Queue Drawer */}
       {taskDrawerOpen && (

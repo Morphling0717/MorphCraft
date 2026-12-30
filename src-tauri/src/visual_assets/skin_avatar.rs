@@ -11,13 +11,10 @@ use core_types::{AppError, ResolvedAppPaths};
 use serde::Deserialize;
 use zip::ZipArchive;
 
+use super::bootstrap::{discover_all_local_version_roots, is_sealed_visual_cache_intact};
 use super::media_protocol::is_safe_single_segment;
 use super::procedural_blocks::generate_procedural_skin_data_url;
-use super::{
-    AccountSkinAvatarDto, discover_system_minecraft_versions_dir, find_best_local_client_jar,
-};
-
-const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+use super::{AccountSkinAvatarDto, PNG_MAGIC, find_best_local_client_jar};
 const MAX_SKIN_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -204,10 +201,16 @@ fn extract_vanilla_entity_skin(paths: &ResolvedAppPaths, slim_alex: bool) -> Opt
         return Some(cached);
     }
 
-    let mut roots = vec![paths.store_dir.join("versions")];
-    if let Some(sys) = discover_system_minecraft_versions_dir() {
-        roots.push(sys);
+    // Self-heal `_vanilla_steve.png` / `_vanilla_alex.png` from sealed official bundle if present
+    if is_sealed_visual_cache_intact(paths)
+        && let Ok(healed) = fs::read(&cache_file)
+        && healed.starts_with(PNG_MAGIC)
+        && healed.len() <= MAX_SKIN_BYTES
+    {
+        return Some(healed);
     }
+
+    let roots = discover_all_local_version_roots(paths);
     let (_, jar_path) = find_best_local_client_jar(&roots)?;
     let file = File::open(jar_path).ok()?;
     let mut archive = ZipArchive::new(file).ok()?;

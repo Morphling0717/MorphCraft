@@ -1,3 +1,4 @@
+pub mod bootstrap;
 pub mod media_protocol;
 pub mod procedural_blocks;
 pub mod skin_avatar;
@@ -19,7 +20,7 @@ use zip::ZipArchive;
 
 use self::procedural_blocks::generate_procedural_block_texture;
 
-const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+pub(crate) const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const MAX_TEXTURE_ENTRY_BYTES: u64 = 256 * 1024;
 
 pub const CANONICAL_VOXEL_BLOCKS: &[(&str, &[&str])] = &[
@@ -114,11 +115,20 @@ pub struct AccountSkinAvatarDto {
 pub struct VisualAssetCache {
     texture_packs: RwLock<HashMap<String, Arc<McNativeTexturePackDto>>>,
     instance_game_dirs: RwLock<HashMap<String, PathBuf>>,
+    bootstrap_lock: tokio::sync::Mutex<()>,
 }
 
 impl VisualAssetCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub async fn lock_bootstrap(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.bootstrap_lock.lock().await
+    }
+
+    pub fn clear_cached_packs(&self) {
+        self.texture_packs.write().clear();
     }
 
     pub fn register_instance_game_dir(&self, instance_id: &str, game_dir: PathBuf) {
@@ -324,10 +334,7 @@ pub fn load_or_extract_mc_textures(
     preferred_mc_version: Option<&str>,
     cache: &VisualAssetCache,
 ) -> Arc<McNativeTexturePackDto> {
-    let mut version_roots = vec![paths.store_dir.join("versions")];
-    if let Some(sys_root) = discover_system_minecraft_versions_dir() {
-        version_roots.push(sys_root);
-    }
+    let version_roots = self::bootstrap::discover_all_local_version_roots(paths);
 
     let preferred_jar = preferred_mc_version.and_then(|ver| {
         for root in &version_roots {
@@ -341,12 +348,18 @@ pub fn load_or_extract_mc_textures(
 
     let client_jar = preferred_jar.or_else(|| find_best_local_client_jar(&version_roots));
     let resourcepacks = collect_active_resourcepack_zips(instance_game_dir);
+    let sealed_bundle = self::bootstrap::sealed_visual_bundle_path(paths);
+    let baseline_bundle = sealed_bundle.is_file().then_some(sealed_bundle);
 
     let cache_key = format!(
-        "jar:{}|packs:{}",
+        "jar:{}|base:{}|packs:{}",
         client_jar
             .as_ref()
             .map(|(_, p)| p.display().to_string())
+            .unwrap_or_else(|| "none".to_string()),
+        baseline_bundle
+            .as_ref()
+            .map(|p| p.display().to_string())
             .unwrap_or_else(|| "none".to_string()),
         resourcepacks
             .iter()
@@ -359,7 +372,11 @@ pub fn load_or_extract_mc_textures(
         return hit;
     }
 
-    let pack = build_texture_pack_from_sources(client_jar.as_ref(), &resourcepacks);
+    let pack = build_texture_pack_with_baseline(
+        client_jar.as_ref(),
+        baseline_bundle.as_deref(),
+        &resourcepacks,
+    );
     let arc = Arc::new(pack);
     cache.insert_cached_pack(cache_key, arc.clone());
     arc
@@ -367,6 +384,14 @@ pub fn load_or_extract_mc_textures(
 
 pub fn build_texture_pack_from_sources(
     client_jar: Option<&(String, PathBuf)>,
+    resourcepacks: &[(String, PathBuf)],
+) -> McNativeTexturePackDto {
+    build_texture_pack_with_baseline(client_jar, None, resourcepacks)
+}
+
+pub fn build_texture_pack_with_baseline(
+    client_jar: Option<&(String, PathBuf)>,
+    baseline_bundle: Option<&Path>,
     resourcepacks: &[(String, PathBuf)],
 ) -> McNativeTexturePackDto {
     let mut found: HashMap<String, McBlockTextureDto> = HashMap::new();
@@ -386,6 +411,14 @@ pub fn build_texture_pack_from_sources(
         extract_blocks_from_zip(jar_path, "client_jar", &mut found);
         if found.len() > before {
             used_jar_label = Some(format!("Minecraft {ver}"));
+        }
+    }
+
+    if let Some(bundle_path) = baseline_bundle {
+        let before = found.len();
+        extract_blocks_from_zip(bundle_path, "client_jar", &mut found);
+        if found.len() > before && used_jar_label.is_none() {
+            used_jar_label = Some("Minecraft 1.21.4".to_string());
         }
     }
 

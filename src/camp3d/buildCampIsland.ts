@@ -216,13 +216,13 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
   islandGroup.add(craftingGroup);
   placeBlock(craftingGroup, 0, 0.5, 0, craftingMaterials, "crafting");
   placeBlock(craftingGroup, -1.0, 0.5, -0.3, logMaterials, "crafting");
-  // Mini iron anvil beside workbench
-  const anvilBaseGeo = new BoxGeometry(0.62, 0.26, 0.44);
+  // Mini iron anvil beside workbench (flush base + top, zero air gap)
+  const anvilBaseGeo = new BoxGeometry(0.58, 0.3, 0.42);
   const anvilTopGeo = new BoxGeometry(0.74, 0.32, 0.5);
   ownedGeometries.push(anvilBaseGeo, anvilTopGeo);
   const anvilMat = atlas.getMaterial("iron_block");
   const anvilBase = new Mesh(anvilBaseGeo, anvilMat);
-  anvilBase.position.set(0.95, 0.13, 0.1);
+  anvilBase.position.set(0.95, 0.15, 0.1);
   anvilBase.userData.stationId = "crafting";
   const anvilTop = new Mesh(anvilTopGeo, anvilMat);
   anvilTop.position.set(0.95, 0.46, 0.1);
@@ -290,14 +290,14 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
   const altarGeo = new BoxGeometry(0.92, 0.75, 0.92);
   ownedGeometries.push(altarGeo);
   const altarMesh = new Mesh(altarGeo, cartographyMaterials);
-  altarMesh.position.set(0.25, 0.375, 0.55);
+  altarMesh.position.set(0.2, 0.375, 0.6);
   altarMesh.userData.stationId = "enchanting";
   pickableMeshes.push(altarMesh);
   enchantingGroup.add(altarMesh);
 
   // Levitating 3D Pixel Book above the altar
   const floatingBookGroup = new Group();
-  floatingBookGroup.position.set(0.25, 1.15, 0.55);
+  floatingBookGroup.position.set(0.2, 1.15, 0.6);
   const bookCoverGeo = new BoxGeometry(0.28, 0.05, 0.38);
   ownedGeometries.push(bookCoverGeo);
   const bookCoverMat = new MeshLambertMaterial({ color: 0x7c2d12 });
@@ -384,37 +384,33 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
   islandGroup.add(redstoneGroup);
 
   placeBlock(redstoneGroup, 0, 0.5, 0, "oxidized_cut_copper", "redstone");
-  const bulbMesh = placeBlock(
-    redstoneGroup,
-    0,
-    1.5,
-    0,
-    "copper_bulb_lit",
-    "redstone",
-  );
-  bulbMesh.scale.setScalar(0.82);
+  placeBlock(redstoneGroup, 0, 1.5, 0, "copper_bulb_lit", "redstone");
+  const redstoneLampLight = new PointLight(0xff8c38, 0.45, 4.2, 1.6);
+  redstoneLampLight.position.set(0, 1.5, 0.85);
+  redstoneGroup.add(redstoneLampLight);
 
-  // Physical 3D Redstone Lever on the front face of the copper block
-  const leverBaseGeo = new BoxGeometry(0.32, 0.32, 0.14);
-  const leverStickGeo = new BoxGeometry(0.1, 0.56, 0.1);
+  // Wall-mounted Minecraft Lever flush on the +Z front face (z = 0.50):
+  // Protrudes strictly outward (+Z) at +47° (OFF, up-outward) and flips outward-down to +131° (ON)
+  const leverBaseGeo = new BoxGeometry(0.375, 0.5, 0.1875);
+  const leverStickGeo = new BoxGeometry(0.125, 0.58, 0.125);
   const leverTipGeo = new BoxGeometry(0.18, 0.18, 0.18);
   ownedGeometries.push(leverBaseGeo, leverStickGeo, leverTipGeo);
   const cobbleMat = atlas.getMaterial("cobblestone");
-  const stickMat = new MeshLambertMaterial({ color: 0x92400e });
+  const stickMat = new MeshLambertMaterial({ color: 0x78350f });
   const redstoneTipMat = new MeshBasicMaterial({ color: 0xef4444 });
   ownedMaterials.push(stickMat, redstoneTipMat);
 
   const leverBase = new Mesh(leverBaseGeo, cobbleMat);
-  leverBase.position.set(0, 0.55, 0.54);
+  leverBase.position.set(0, 0.5, 0.59375);
   leverBase.userData.stationId = "redstone";
   const leverPivot = new Group();
-  leverPivot.position.set(0, 0.55, 0.58);
-  leverPivot.rotation.x = 0.45;
+  leverPivot.position.set(0, 0.5, 0.65);
+  leverPivot.rotation.x = 0.82;
   const leverStick = new Mesh(leverStickGeo, stickMat);
-  leverStick.position.set(0, 0.24, 0);
+  leverStick.position.set(0, 0.27, 0);
   leverStick.userData.stationId = "redstone";
   const leverTip = new Mesh(leverTipGeo, redstoneTipMat);
-  leverTip.position.set(0, 0.52, 0);
+  leverTip.position.set(0, 0.55, 0);
   leverTip.userData.stationId = "redstone";
   leverPivot.add(leverStick, leverTip);
   pickableMeshes.push(leverBase, leverStick, leverTip);
@@ -442,8 +438,8 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
       size: new Vector3(4.08, 5.08, 1.08),
     },
     redstone: {
-      pos: new Vector3(0.85, 0.98, 0.62),
-      size: new Vector3(1.16, 2.06, 1.32),
+      pos: new Vector3(0.85, 1.0, 0.68),
+      size: new Vector3(1.08, 2.06, 1.42),
     },
   };
 
@@ -593,7 +589,7 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
   };
 
   let chestAngle = 0;
-  let leverAngle = 0.45;
+  let leverAngle = 0.82;
 
   const updateTick = (
     timeSec: number,
@@ -631,11 +627,12 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
     leftLeaf.rotation.z = flap;
     rightLeaf.rotation.z = -flap;
 
-    // 4. Redstone Lever physical flip
-    const targetLever =
-      opts.redstoneActive || opts.hoveredStation === "redstone" ? -0.48 : 0.45;
+    // 4. Redstone Lever physical outward flip (+0.82 rad up-outward OFF -> +2.28 rad down-outward ON)
+    const leverPowered = opts.redstoneActive || opts.hoveredStation === "redstone";
+    const targetLever = leverPowered ? 2.28 : 0.82;
     leverAngle += (targetLever - leverAngle) * Math.min(1, dt * 12);
     leverPivot.rotation.x = leverAngle;
+    redstoneLampLight.intensity = leverPowered ? 1.65 : 0.45;
 
     // 5. Campfire flicker & Portal intensity
     const flicker = 0.88 + Math.sin(timeSec * 13.0) * 0.1 + Math.cos(timeSec * 7.3) * 0.06;

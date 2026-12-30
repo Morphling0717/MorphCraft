@@ -8,6 +8,9 @@ use core_types::{AppError, SafeJsUint, UiErrorPayload};
 use tauri::State;
 
 use crate::state::AppState;
+use crate::visual_assets::bootstrap::{
+    VisualBootstrapStatusDto, check_visual_bootstrap_status, run_visual_bootstrap,
+};
 use crate::visual_assets::media_protocol::is_safe_single_segment;
 use crate::visual_assets::skin_avatar::{
     resolve_active_or_default_skin, set_account_custom_local_skin,
@@ -258,4 +261,27 @@ pub async fn set_account_local_skin_cmd(
         .map_err(UiErrorPayload::from)?;
 
     Ok(resolve_active_or_default_skin(Some(&account), &state.paths, &state.net).await)
+}
+
+#[tauri::command]
+pub async fn get_visual_bootstrap_status_cmd(
+    state: State<'_, Arc<AppState>>,
+) -> Result<VisualBootstrapStatusDto, UiErrorPayload> {
+    let paths = state.paths.clone();
+    tokio::task::spawn_blocking(move || check_visual_bootstrap_status(&paths))
+        .await
+        .map_err(|e| {
+            UiErrorPayload::from(AppError::Internal(format!(
+                "检查官方基础材质缓存状态失败: {e}"
+            )))
+        })
+}
+
+#[tauri::command]
+pub async fn run_visual_bootstrap_cmd(
+    state: State<'_, Arc<AppState>>,
+) -> Result<VisualBootstrapStatusDto, UiErrorPayload> {
+    run_visual_bootstrap(&state.paths, &state.net, &state.tasks, &state.visuals)
+        .await
+        .map_err(UiErrorPayload::from)
 }
