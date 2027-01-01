@@ -144,11 +144,11 @@ pub fn create_desktop_shortcut(
     let exe_str = dunce::simplified(launcher_exe)
         .to_string_lossy()
         .into_owned();
-    let args_joined = quote_windows_argv(&cli_args);
-    let launch_command = format!("\"{exe_str}\" {args_joined}");
 
     #[cfg(target_os = "windows")]
     {
+        let args_joined = quote_windows_argv(&cli_args);
+        let launch_command = format!("\"{exe_str}\" {args_joined}");
         let lnk_path = desktop_dir.join(format!("{safe_name}.lnk"));
         create_windows_lnk_shortcut(
             launcher_exe,
