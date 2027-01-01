@@ -10,8 +10,7 @@ use core_launcher::{LaunchTargetOverride, RunningInstanceInfo};
 use core_p2p::{
     CreateHostRoomReq, ExecuteP2pSyncReq, P2pNodeEndpointDto, P2pRoomRole, P2pRoomStateDto,
     P2pRuntimeStatusDto, P2pSettingsDto, P2pSyncPreviewDto, P2pSyncResultDto,
-    collect_bootstrap_nodes, get_p2p_settings, import_local_easytier_archive, parse_room_code,
-    save_p2p_settings,
+    collect_bootstrap_nodes, get_p2p_settings, import_local_easytier_archive, save_p2p_settings,
 };
 use core_types::{AppError, TaskKind, UiErrorPayload};
 #[cfg(target_os = "windows")]
@@ -418,7 +417,7 @@ fn sniff_os_clipboard_room_code_fast() -> ClipboardSniffDto {
 
             let parsed_code = raw_text
                 .as_deref()
-                .and_then(|raw| parse_room_code(raw).ok().map(|p| p.canonical));
+                .and_then(|raw| core_p2p::parse_room_code(raw).ok().map(|p| p.canonical));
             if seq != 0 {
                 *cache.lock() = (seq, parsed_code.clone());
             }
@@ -450,7 +449,7 @@ fn sniff_os_clipboard_room_code_fast() -> ClipboardSniffDto {
         let _ = child.kill();
         let _ = child.wait();
         let text = String::from_utf8_lossy(&buf);
-        let code = parse_room_code(&text).ok().map(|p| p.canonical);
+        let code = core_p2p::parse_room_code(&text).ok().map(|p| p.canonical);
         ClipboardSniffDto {
             supported: true,
             room_code: code,
