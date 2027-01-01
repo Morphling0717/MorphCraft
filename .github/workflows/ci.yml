@@ -148,7 +148,12 @@ jobs:
         with:
           arch: x64_arm64
 
-      - name: Build Tauri binary
+      - name: Build Tauri binary (Windows)
+        if: runner.os == 'Windows'
+        run: cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --target ${{ matrix.target }}
+
+      - name: Build Tauri binary (Unix)
+        if: runner.os != 'Windows'
         run: |
           if [ "${{ matrix.target }}" = "universal-apple-darwin" ]; then
             MACOSX_DEPLOYMENT_TARGET="10.15" cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --target x86_64-apple-darwin
@@ -156,4 +161,3 @@ jobs:
           else
             cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --target ${{ matrix.target }}
           fi
-        shell: bash
