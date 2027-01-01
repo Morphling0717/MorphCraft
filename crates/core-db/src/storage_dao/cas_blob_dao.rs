@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use core_types::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
-use sqlx::Row;
+use sqlx::{QueryBuilder, Row, Sqlite};
 
 use crate::Database;
 
@@ -42,17 +42,25 @@ pub struct CasStorageStatsRow {
 
 impl Database {
     pub async fn upsert_cas_blob(&self, blob: &CasBlobRow) -> AppResult<()> {
-        self.upsert_cas_blob_and_pin_job(blob, None).await
+        self.upsert_cas_blob_with_uris_and_pin_job(blob, &[], None)
+            .await
     }
 
-    /// Atomically upserts a `cas_blobs` record AND optionally pins it to an active `install_jobs`
-    /// row inside the same `BEGIN IMMEDIATE` transaction (eliminating any race with aggressive GC).
-    /// Authoritative platform provenance (`modrinth` / `curseforge`) is updated as an atomic tuple,
-    /// never overwritten by local pseudo-sources, and preserves an existing `upstream_file_id` when
-    /// the same `(upstream_source, upstream_project_id)` is re-upserted with `upstream_file_id = None`.
     pub async fn upsert_cas_blob_and_pin_job(
         &self,
         blob: &CasBlobRow,
+        pin_job_id: Option<&str>,
+    ) -> AppResult<()> {
+        self.upsert_cas_blob_with_uris_and_pin_job(blob, &[], pin_job_id)
+            .await
+    }
+
+    /// Atomically upserts a `cas_blobs` record, records all associated source `uris`, AND
+    /// optionally pins it to an active `install_jobs` row inside ONE `BEGIN IMMEDIATE` transaction.
+    pub async fn upsert_cas_blob_with_uris_and_pin_job(
+        &self,
+        blob: &CasBlobRow,
+        uris: &[String],
         pin_job_id: Option<&str>,
     ) -> AppResult<()> {
         let mut tx = self.begin_immediate().await?;
@@ -135,6 +143,25 @@ impl Database {
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 
+        for uri in uris {
+            let trimmed = uri.trim();
+            if !trimmed.is_empty() {
+                sqlx::query(
+                    "INSERT INTO cas_blob_uris (uri, blob_sha256, created_at)
+                     VALUES (?, ?, ?)
+                     ON CONFLICT(uri) DO UPDATE SET
+                      blob_sha256 = excluded.blob_sha256,
+                      created_at = excluded.created_at",
+                )
+                .bind(trimmed)
+                .bind(&blob.sha256)
+                .bind(blob.created_at)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            }
+        }
+
         if let Some(job_id) = pin_job_id {
             sqlx::query(
                 "INSERT OR IGNORE INTO install_job_blob_refs (job_id, blob_sha256) VALUES (?, ?)",
@@ -153,8 +180,8 @@ impl Database {
     }
 
     /// Atomically verifies a local CAS fast-path hit still exists in `cas_blobs`, enriches missing
-    /// authoritative platform provenance & `cas_blob_uris`, and pins `install_job_blob_refs`
-    /// inside a single `BEGIN IMMEDIATE` transaction (preventing FK races with concurrent GC).
+    /// authoritative platform provenance & `cas_blob_uris`, and pins `install_job_blob_refs`.
+    /// Fast-paths via `read_pool` when no provenance/URI/pin mutation is needed.
     #[allow(clippy::too_many_arguments)]
     pub async fn enrich_cas_blob_provenance_and_pin(
         &self,
@@ -166,6 +193,28 @@ impl Database {
         pin_job_id: Option<&str>,
         now_ms: i64,
     ) -> AppResult<Option<CasBlobRow>> {
+        let has_non_empty_uris = uris.iter().any(|u| !u.trim().is_empty());
+        if pin_job_id.is_none() && !has_non_empty_uris {
+            let Some(existing) = self.get_cas_blob(sha256).await? else {
+                return Ok(None);
+            };
+            let needs_prov_write = (upstream_source
+                .is_some_and(|s| matches!(s, "modrinth" | "curseforge"))
+                && upstream_project_id.is_some()
+                && (existing.upstream_project_id.is_none()
+                    || !matches!(
+                        existing.upstream_source.as_deref(),
+                        Some("modrinth" | "curseforge")
+                    )))
+                || (upstream_file_id.is_some()
+                    && existing.upstream_file_id.is_none()
+                    && existing.upstream_source.as_deref() == upstream_source
+                    && existing.upstream_project_id.as_deref() == upstream_project_id);
+            if !needs_prov_write {
+                return Ok(Some(existing));
+            }
+        }
+
         let mut tx = self.begin_immediate().await?;
         let existing_opt = sqlx::query(
             "SELECT sha256, sha1, murmur2_fingerprint, file_size, resource_type,
@@ -235,7 +284,8 @@ impl Database {
         }
 
         for uri in uris {
-            if !uri.trim().is_empty() {
+            let trimmed = uri.trim();
+            if !trimmed.is_empty() {
                 sqlx::query(
                     "INSERT INTO cas_blob_uris (uri, blob_sha256, created_at)
                      VALUES (?, ?, ?)
@@ -243,7 +293,7 @@ impl Database {
                       blob_sha256 = excluded.blob_sha256,
                       created_at = excluded.created_at",
                 )
-                .bind(uri)
+                .bind(trimmed)
                 .bind(sha256)
                 .bind(now_ms)
                 .execute(&mut *tx)
@@ -278,10 +328,36 @@ impl Database {
              FROM cas_blobs WHERE sha256 = ?",
         )
         .bind(sha256)
-        .fetch_optional(self.pool())
+        .fetch_optional(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(row.map(row_to_cas_blob))
+    }
+
+    /// Batch probe returning which `sha256` keys exist in `cas_blobs` in chunks of 400.
+    pub async fn has_cas_blobs_batch(&self, sha256s: &[String]) -> AppResult<HashSet<String>> {
+        let mut found = HashSet::with_capacity(sha256s.len());
+        if sha256s.is_empty() {
+            return Ok(found);
+        }
+        for chunk in sha256s.chunks(400) {
+            let mut qb: QueryBuilder<Sqlite> =
+                QueryBuilder::new("SELECT sha256 FROM cas_blobs WHERE sha256 IN (");
+            let mut separated = qb.separated(", ");
+            for sha in chunk {
+                separated.push_bind(sha);
+            }
+            separated.push_unseparated(")");
+            let rows = qb
+                .build()
+                .fetch_all(self.read_pool())
+                .await
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            for r in rows {
+                found.insert(r.get::<String, _>(0));
+            }
+        }
+        Ok(found)
     }
 
     pub async fn find_cas_blob_by_sha1(&self, sha1: &str) -> AppResult<Option<CasBlobRow>> {
@@ -293,7 +369,7 @@ impl Database {
              FROM cas_blobs WHERE sha1 = ? LIMIT 1",
         )
         .bind(sha1)
-        .fetch_optional(self.pool())
+        .fetch_optional(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(row.map(row_to_cas_blob))
@@ -313,7 +389,7 @@ impl Database {
         )
         .bind(fingerprint)
         .bind(file_size)
-        .fetch_optional(self.pool())
+        .fetch_optional(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(row.map(row_to_cas_blob))
@@ -331,7 +407,7 @@ impl Database {
              WHERE u.uri = ? LIMIT 1",
         )
         .bind(uri)
-        .fetch_optional(self.pool())
+        .fetch_optional(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(row.map(row_to_cas_blob))
@@ -363,38 +439,46 @@ impl Database {
         Ok(())
     }
 
+    /// Single-pass CTE storage summary exploiting covering index `idx_instance_files_blob_link`
+    /// and short-circuiting `pending_instance_mutations` (typically empty).
     pub async fn get_cas_storage_stats(&self) -> AppResult<CasStorageStatsRow> {
         let row = sqlx::query(
-            "SELECT
-                (SELECT COUNT(*) FROM cas_blobs) AS unique_blobs,
-                (SELECT COALESCE(SUM(file_size), 0) FROM cas_blobs) AS physical_bytes,
-                (SELECT COUNT(*) FROM instance_files) AS instance_links_count,
-                (SELECT COALESCE(SUM(cb.file_size), 0)
-                 FROM instance_files f JOIN cas_blobs cb ON cb.sha256 = f.blob_sha256) AS logical_instance_bytes,
-                (SELECT COUNT(*) FROM instance_files WHERE link_mode = 'hardlink') AS hardlinked_files_count,
-                (SELECT COUNT(*) FROM instance_files WHERE link_mode != 'hardlink') AS copied_files_count,
-                (SELECT COALESCE(SUM(CASE WHEN sub.hl_cnt > 1 THEN (sub.hl_cnt - 1) * sub.file_size ELSE 0 END), 0)
-                 FROM (
-                    SELECT cb.file_size AS file_size, COUNT(*) AS hl_cnt
-                    FROM instance_files f
-                    JOIN cas_blobs cb ON cb.sha256 = f.blob_sha256
-                    WHERE f.link_mode = 'hardlink'
-                    GROUP BY f.blob_sha256
-                 ) sub) AS saved_bytes,
-                (SELECT COUNT(*) FROM cas_blobs cb
-                 WHERE NOT EXISTS (SELECT 1 FROM instance_files f WHERE f.blob_sha256 = cb.sha256)
-                   AND NOT EXISTS (SELECT 1 FROM snapshot_blob_refs s WHERE s.blob_sha256 = cb.sha256)
-                   AND NOT EXISTS (SELECT 1 FROM install_job_blob_refs j WHERE j.blob_sha256 = cb.sha256)
-                   AND NOT EXISTS (SELECT 1 FROM pending_instance_mutations p WHERE instr(p.mutation_json, cb.sha256) > 0)
-                ) AS unreferenced_blobs_count,
-                (SELECT COALESCE(SUM(cb.file_size), 0) FROM cas_blobs cb
-                 WHERE NOT EXISTS (SELECT 1 FROM instance_files f WHERE f.blob_sha256 = cb.sha256)
-                   AND NOT EXISTS (SELECT 1 FROM snapshot_blob_refs s WHERE s.blob_sha256 = cb.sha256)
-                   AND NOT EXISTS (SELECT 1 FROM install_job_blob_refs j WHERE j.blob_sha256 = cb.sha256)
-                   AND NOT EXISTS (SELECT 1 FROM pending_instance_mutations p WHERE instr(p.mutation_json, cb.sha256) > 0)
-                ) AS unreferenced_bytes",
+            "WITH file_agg AS (
+                SELECT
+                    blob_sha256,
+                    COUNT(*) AS total_cnt,
+                    SUM(CASE WHEN link_mode = 'hardlink' THEN 1 ELSE 0 END) AS hl_cnt,
+                    SUM(CASE WHEN link_mode != 'hardlink' THEN 1 ELSE 0 END) AS cp_cnt
+                FROM instance_files
+                GROUP BY blob_sha256
+             ),
+             pending_refs AS (
+                SELECT DISTINCT mutation_json FROM pending_instance_mutations
+             )
+             SELECT
+                COUNT(*) AS unique_blobs,
+                COALESCE(SUM(cb.file_size), 0) AS physical_bytes,
+                COALESCE(SUM(COALESCE(fa.total_cnt, 0)), 0) AS instance_links_count,
+                COALESCE(SUM(COALESCE(fa.total_cnt, 0) * cb.file_size), 0) AS logical_instance_bytes,
+                COALESCE(SUM(COALESCE(fa.hl_cnt, 0)), 0) AS hardlinked_files_count,
+                COALESCE(SUM(COALESCE(fa.cp_cnt, 0)), 0) AS copied_files_count,
+                COALESCE(SUM(CASE WHEN COALESCE(fa.hl_cnt, 0) > 1 THEN (fa.hl_cnt - 1) * cb.file_size ELSE 0 END), 0) AS saved_bytes,
+                COALESCE(SUM(CASE
+                    WHEN fa.blob_sha256 IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM snapshot_blob_refs s WHERE s.blob_sha256 = cb.sha256)
+                     AND NOT EXISTS (SELECT 1 FROM install_job_blob_refs j WHERE j.blob_sha256 = cb.sha256)
+                     AND NOT EXISTS (SELECT 1 FROM pending_refs p WHERE instr(p.mutation_json, cb.sha256) > 0)
+                    THEN 1 ELSE 0 END), 0) AS unreferenced_blobs_count,
+                COALESCE(SUM(CASE
+                    WHEN fa.blob_sha256 IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM snapshot_blob_refs s WHERE s.blob_sha256 = cb.sha256)
+                     AND NOT EXISTS (SELECT 1 FROM install_job_blob_refs j WHERE j.blob_sha256 = cb.sha256)
+                     AND NOT EXISTS (SELECT 1 FROM pending_refs p WHERE instr(p.mutation_json, cb.sha256) > 0)
+                    THEN cb.file_size ELSE 0 END), 0) AS unreferenced_bytes
+             FROM cas_blobs cb
+             LEFT JOIN file_agg fa ON fa.blob_sha256 = cb.sha256",
         )
-        .fetch_one(self.pool())
+        .fetch_one(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -425,7 +509,7 @@ impl Database {
                AND NOT EXISTS (SELECT 1 FROM pending_instance_mutations p WHERE instr(p.mutation_json, cb.sha256) > 0)",
         )
         .bind(max_created_at_ms)
-        .fetch_all(self.pool())
+        .fetch_all(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -439,43 +523,80 @@ impl Database {
         let rows = sqlx::query(
             "SELECT DISTINCT icon_sha1 FROM cas_blobs WHERE icon_sha1 IS NOT NULL AND icon_sha1 != ''",
         )
-        .fetch_all(self.pool())
+        .fetch_all(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(rows.into_iter().map(|r| r.get("icon_sha1")).collect())
     }
 
     pub async fn delete_cas_blob_if_unreferenced(&self, sha256: &str) -> AppResult<bool> {
-        let mut tx = self.begin_immediate().await?;
-        let res = sqlx::query(
-            "DELETE FROM cas_blobs
-             WHERE sha256 = ?
-               AND NOT EXISTS (SELECT 1 FROM instance_files f WHERE f.blob_sha256 = cas_blobs.sha256)
-               AND NOT EXISTS (SELECT 1 FROM snapshot_blob_refs s WHERE s.blob_sha256 = cas_blobs.sha256)
-               AND NOT EXISTS (SELECT 1 FROM install_job_blob_refs j WHERE j.blob_sha256 = cas_blobs.sha256)
-               AND NOT EXISTS (SELECT 1 FROM pending_instance_mutations p WHERE instr(p.mutation_json, cas_blobs.sha256) > 0)",
-        )
-        .bind(sha256)
-        .execute(&mut *tx)
-        .await;
+        let deleted = self
+            .delete_cas_blobs_if_unreferenced_batch(&[sha256.to_string()])
+            .await?;
+        Ok(deleted.contains(sha256))
+    }
 
-        match res {
-            Ok(done) => {
-                tx.commit()
+    /// Deletes unreferenced CAS blobs in chunked transactions using per-row `SAVEPOINT`s so
+    /// concurrent `ON DELETE RESTRICT` pins skip only the pinned blob without rolling back peers.
+    pub async fn delete_cas_blobs_if_unreferenced_batch(
+        &self,
+        sha256s: &[String],
+    ) -> AppResult<HashSet<String>> {
+        let mut deleted = HashSet::with_capacity(sha256s.len());
+        if sha256s.is_empty() {
+            return Ok(deleted);
+        }
+
+        for chunk in sha256s.chunks(100) {
+            let mut tx = self.begin_immediate().await?;
+            for sha in chunk {
+                sqlx::query("SAVEPOINT gc_del_one")
+                    .execute(&mut *tx)
                     .await
                     .map_err(|e| AppError::Database(e.to_string()))?;
-                Ok(done.rows_affected() > 0)
-            }
-            Err(err) => {
-                let msg = err.to_string();
-                if msg.contains("FOREIGN KEY") || msg.contains("CONSTRAINT") {
-                    let _ = tx.rollback().await;
-                    Ok(false)
-                } else {
-                    Err(AppError::Database(msg))
+
+                let res = sqlx::query(
+                    "DELETE FROM cas_blobs
+                     WHERE sha256 = ?
+                       AND NOT EXISTS (SELECT 1 FROM instance_files f WHERE f.blob_sha256 = cas_blobs.sha256)
+                       AND NOT EXISTS (SELECT 1 FROM snapshot_blob_refs s WHERE s.blob_sha256 = cas_blobs.sha256)
+                       AND NOT EXISTS (SELECT 1 FROM install_job_blob_refs j WHERE j.blob_sha256 = cas_blobs.sha256)
+                       AND NOT EXISTS (SELECT 1 FROM pending_instance_mutations p WHERE instr(p.mutation_json, cas_blobs.sha256) > 0)",
+                )
+                .bind(sha)
+                .execute(&mut *tx)
+                .await;
+
+                match res {
+                    Ok(done) => {
+                        sqlx::query("RELEASE SAVEPOINT gc_del_one")
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(|e| AppError::Database(e.to_string()))?;
+                        if done.rows_affected() > 0 {
+                            deleted.insert(sha.clone());
+                        }
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        let _ = sqlx::query("ROLLBACK TO SAVEPOINT gc_del_one")
+                            .execute(&mut *tx)
+                            .await;
+                        let _ = sqlx::query("RELEASE SAVEPOINT gc_del_one")
+                            .execute(&mut *tx)
+                            .await;
+                        if !msg.contains("FOREIGN KEY") && !msg.contains("CONSTRAINT") {
+                            let _ = tx.rollback().await;
+                            return Err(AppError::Database(msg));
+                        }
+                    }
                 }
             }
+            tx.commit()
+                .await
+                .map_err(|e| AppError::Database(e.to_string()))?;
         }
+        Ok(deleted)
     }
 }
 

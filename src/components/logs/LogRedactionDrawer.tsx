@@ -1,7 +1,8 @@
-import { CloudUpload, Loader2, ShieldCheck, X } from "lucide-react";
+import { Loader2, X } from "lucide-react";
 
 import type { RedactionPreviewDto } from "../../bindings";
 import { formatBytes } from "../../utils/formatters";
+import { McSpriteIcon } from "../mc-icons/McSpriteIcon";
 
 interface Props {
   uploadPreview: RedactionPreviewDto;
@@ -23,49 +24,54 @@ export function LogRedactionDrawer({
   onClose,
 }: Props) {
   return (
-    <div className="border-b border-violet-500/40 bg-slate-900/95 p-4">
+    <div className="mc-chest-well mt-2 p-3 text-[#262626]">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs font-semibold text-violet-200">
-          <ShieldCheck className="h-4 w-4 text-emerald-400" />
-          上传前预览（已自动隐藏账号、令牌和本地路径）
+        <div className="flex items-center gap-2 text-xs font-black text-[#1a1a1a]">
+          <McSpriteIcon name="knowledge_book" size={15} />
+          <span>上传前预览（已自动隐藏账号、令牌和本地路径）</span>
         </div>
         <button
           type="button"
           disabled={previewingUpload || uploadingMclogs}
           onClick={onClose}
-          className="text-slate-400 hover:text-white disabled:opacity-40"
+          className="mc-chest-btn flex h-6 w-6 items-center justify-center"
+          aria-label="关闭预览"
         >
-          <X className="h-4 w-4" />
+          <X className="h-3.5 w-3.5" />
         </button>
       </div>
-      <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-300">
-        <span className="rounded bg-slate-950 px-2 py-0.5 text-emerald-300">
+
+      <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[11px] font-bold">
+        <span className="border border-[#1d4d13] bg-[#3c8527] px-2 py-0.5 text-white">
           已隐藏敏感信息：{uploadPreview.summary.totalRedactions} 处
         </span>
-        <span className="text-slate-400">
-          {uploadPreview.originalLines} 行 · {formatBytes(uploadPreview.originalBytes)}
+        <span className="text-[#404040]">
+          {uploadPreview.originalLines} 行 ·{" "}
+          {formatBytes(uploadPreview.originalBytes)}
         </span>
       </div>
-      <pre className="mt-2 max-h-36 overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px] text-slate-300 whitespace-pre-wrap break-all">
+
+      <pre className="mc-chest-scrollbar mt-2 max-h-36 overflow-auto border-2 border-black bg-black p-2.5 font-mono text-[11px] break-all whitespace-pre-wrap text-[#e5e5e5]">
         {uploadPreview.sanitizedText.slice(0, 6000) || "(日志为空)"}
       </pre>
+
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-        <label className="flex items-center gap-1.5 text-xs text-slate-400">
+        <label className="flex cursor-pointer items-center gap-1.5 text-xs font-extrabold text-[#1f1f1f]">
           <input
             type="checkbox"
             disabled={previewingUpload || uploadingMclogs}
             checked={keepServerIps}
             onChange={(e) => onToggleKeepServerIps(e.target.checked)}
-            className="accent-violet-500 disabled:opacity-40"
+            className="accent-[#3c8527] disabled:opacity-40"
           />
-          保留服务器 IP 地址
+          <span>保留服务器 IP 地址</span>
         </label>
         <div className="flex items-center gap-2">
           <button
             type="button"
             disabled={previewingUpload || uploadingMclogs}
             onClick={onClose}
-            className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+            className="mc-chest-btn px-3 py-1 text-xs font-extrabold"
           >
             取消
           </button>
@@ -73,14 +79,14 @@ export function LogRedactionDrawer({
             type="button"
             disabled={uploadingMclogs}
             onClick={onConfirmUpload}
-            className="flex items-center gap-1.5 rounded-lg bg-violet-500 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-violet-400 disabled:opacity-40"
+            className="mc-chest-btn mc-chest-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1 text-xs font-black"
           >
             {uploadingMclogs ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
-              <CloudUpload className="h-3.5 w-3.5" />
+              <McSpriteIcon name="ender_pearl" size={14} />
             )}
-            确认上传 (mclo.gs)
+            <span>确认上传 (mclo.gs)</span>
           </button>
         </div>
       </div>

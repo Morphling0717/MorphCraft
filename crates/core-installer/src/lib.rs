@@ -5,6 +5,7 @@
 //! Java 8 micro-bridges & single-JVM processor pipeline, and all 6 mod loaders
 //! (`Fabric`, `Quilt`, `Forge`, `NeoForge`, `OptiFine`, `LiteLoader`).
 
+pub mod catalog_disk_cache;
 pub mod component;
 pub mod loaders;
 pub mod manifest;
@@ -14,6 +15,7 @@ pub mod synthesizer;
 pub mod vanilla;
 pub mod version_json;
 
+pub use catalog_disk_cache::set_installer_catalog_cache_dir;
 pub use component::{
     ComponentPatch, LibrarySlotKey, LoaderKind, MavenCoordinate, PRIORITY_LITELOADER,
     PRIORITY_LOADER, PRIORITY_LWJGL, PRIORITY_MC, PRIORITY_OPTIFINE, UID_CLEANROOM, UID_FABRIC,

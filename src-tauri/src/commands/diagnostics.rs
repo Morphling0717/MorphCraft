@@ -2,13 +2,13 @@ use std::sync::Arc;
 
 use core_launcher::{
     CrashAnalyzerEngine, CrashDiagnosisReport, DiagnosticExportDto, DualZoneProcessBuffer,
-    FixAction, FixExecutionResultDto, HistoricalLogFileDto, MclogsUploadResultDto,
-    RedactionContext, RedactionPreviewDto, collect_forensic_bundle,
-    execute_fix_action_with_context, export_diagnostic_bundle_zip, list_instance_log_files,
-    read_instance_historical_log, redact_log_five_layers, resolve_game_dir,
-    truncate_log_for_mclogs, upload_to_mclogs,
+    FixAction, FixExecutionResultDto, GameLogLine, HistoricalLogFileDto, LogLevel, LogStreamKind,
+    MclogsUploadResultDto, RedactionContext, RedactionPreviewDto, classify_log_level,
+    collect_forensic_bundle, execute_fix_action_with_context, export_diagnostic_bundle_zip,
+    list_instance_log_files, read_instance_historical_log, redact_log_five_layers,
+    resolve_game_dir, truncate_log_for_mclogs, upload_to_mclogs,
 };
-use core_types::{AppError, AppResult, SafeJsUint, UiErrorPayload};
+use core_types::{AppError, AppResult, SafeJsUint, UiErrorPayload, unix_timestamp_ms};
 use tauri::State;
 use tauri::ipc::Channel;
 use tracing::{debug, warn};
@@ -116,7 +116,7 @@ pub async fn diagnose_instance_logs_cmd(
     .await
     .map_err(|e| UiErrorPayload::from(AppError::Internal(format!("崩溃分析异常: {e}"))))?;
 
-    let current_xmx = inst.jvm_max_mb.map(|v| v.clamp(256, 262_144) as u32);
+    let current_xmx = inst.jvm_max_mb.map(|v| v.clamp(256, 65_536) as u32);
     let report = CrashAnalyzerEngine::diagnose(
         &state.db,
         &inst,
@@ -239,6 +239,62 @@ pub async fn read_instance_historical_log_cmd(
         .map_err(UiErrorPayload::from)
 }
 
+#[tauri::command]
+pub async fn tail_instance_latest_log_cmd(
+    state: State<'_, Arc<AppState>>,
+    instance_id: String,
+    max_lines: Option<u32>,
+) -> Result<Vec<GameLogLine>, UiErrorPayload> {
+    let inst = state
+        .db
+        .get_instance(&instance_id)
+        .await
+        .map_err(UiErrorPayload::from)?
+        .ok_or_else(|| {
+            UiErrorPayload::from(AppError::Validation(format!("找不到实例: {instance_id}")))
+        })?;
+    let game_dir = resolve_game_dir(&state.paths, &inst);
+    let ctx = build_redaction_context(state.inner(), &instance_id, false);
+    let cap = max_lines.unwrap_or(1500).clamp(50, 5000) as usize;
+
+    tokio::task::spawn_blocking(move || {
+        let raw = read_instance_historical_log(&game_dir, "logs/latest.log").unwrap_or_else(|_| {
+            let files = list_instance_log_files(&game_dir);
+            files
+                .first()
+                .and_then(|f| read_instance_historical_log(&game_dir, &f.relative_path).ok())
+                .unwrap_or_default()
+        });
+        if raw.trim().is_empty() {
+            return Vec::new();
+        }
+        let all_lines: Vec<&str> = raw.lines().collect();
+        let start = all_lines.len().saturating_sub(cap);
+        let tail_joined = all_lines[start..].join("\n");
+        let redacted = redact_log_five_layers(&tail_joined, &ctx);
+        let now_ms = SafeJsUint::new_saturating(unix_timestamp_ms());
+        let mut prev_level = LogLevel::Info;
+        redacted
+            .sanitized_text
+            .lines()
+            .enumerate()
+            .map(|(idx, line)| {
+                let level = classify_log_level(line, LogStreamKind::Stdout, prev_level);
+                prev_level = level;
+                GameLogLine {
+                    seq_id: SafeJsUint::new_saturating((idx + 1) as u64),
+                    timestamp_ms: now_ms,
+                    stream: LogStreamKind::Stdout,
+                    level,
+                    text: line.to_string(),
+                }
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| UiErrorPayload::from(AppError::Internal(format!("读取最新历史日志尾行异常: {e}"))))
+}
+
 async fn gather_log_text_for_export(
     state: &Arc<AppState>,
     instance_id: &str,
@@ -288,8 +344,11 @@ fn build_redaction_context(
     instance_id: &str,
     keep_server_ips: bool,
 ) -> RedactionContext {
-    let mut ctx =
-        RedactionContext::from_host_env(state.processes.active_secret_tokens(instance_id));
+    let mut active_tokens = state.processes.active_secret_tokens(instance_id);
+    if let Some(cf_key) = state.secrets.read().curseforge_api_key() {
+        active_tokens.push(cf_key.to_string());
+    }
+    let mut ctx = RedactionContext::from_host_env(active_tokens);
     ctx.keep_server_ips = keep_server_ips;
     ctx
 }

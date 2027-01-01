@@ -3,7 +3,7 @@ use core_net::NetClient;
 use core_types::AppResult;
 
 use crate::curseforge::CurseForgeClient;
-use crate::mcim_translate::fetch_mcim_zh_summaries;
+use crate::mcim_translate::{fetch_mcim_zh_summaries, peek_cached_mcim_zh_summaries};
 use crate::mcmod_dict::{McmodDictionary, extract_ascii_query_tokens};
 use crate::models::{PlatformSearchReq, PlatformSearchResultDto, PlatformSource, ResourceKind};
 use crate::modrinth::ModrinthClient;
@@ -19,6 +19,30 @@ pub async fn search_platform_resources(
     curseforge_api_key: Option<String>,
     req: &PlatformSearchReq,
 ) -> AppResult<PlatformSearchResultDto> {
+    let (mut res, missing_zh_ids) =
+        search_platform_resources_fast(db, net, curseforge_api_key, req).await?;
+    if !missing_zh_ids.is_empty() {
+        let fetched = fetch_mcim_zh_summaries(net, req.platform, &missing_zh_ids).await;
+        for item in &mut res.items {
+            if item.zh_summary.is_none()
+                && let Some(zh) = fetched.get(&item.project_id)
+            {
+                item.zh_summary = Some(zh.clone());
+            }
+        }
+    }
+    Ok(res)
+}
+
+/// Non-blocking fast path for interactive UI searches: returns Modrinth/CurseForge results
+/// immediately with `0ms` offline `McmodDictionary` titles/abbrs, already-cached `zh_summary`
+/// entries, and live SQLite `InstalledIndex`, plus any `missing_zh_ids` for async background backfill.
+pub async fn search_platform_resources_fast(
+    db: &Database,
+    net: &NetClient,
+    curseforge_api_key: Option<String>,
+    req: &PlatformSearchReq,
+) -> AppResult<(PlatformSearchResultDto, Vec<String>)> {
     let is_modpack = req.kind == ResourceKind::Modpack;
     let dict = McmodDictionary::global();
 
@@ -156,7 +180,7 @@ pub async fn search_platform_resources(
     };
 
     let ids: Vec<String> = items.iter().map(|i| i.project_id.clone()).collect();
-    let zh_summaries = fetch_mcim_zh_summaries(net, req.platform, &ids).await;
+    let (zh_summaries, missing_zh_ids) = peek_cached_mcim_zh_summaries(req.platform, &ids);
 
     for item in &mut items {
         if use_mcmod_dict_for_kind
@@ -178,15 +202,18 @@ pub async fn search_platform_resources(
         }
     }
 
-    Ok(PlatformSearchResultDto {
-        items,
-        total_hits,
-        offset: req.offset,
-        limit,
-        translated_query: translated
-            .as_ref()
-            .map(|t| t.english_query.clone())
-            .or(pack_ascii_fallback),
-        used_mcmod_dict: translated.is_some(),
-    })
+    Ok((
+        PlatformSearchResultDto {
+            items,
+            total_hits,
+            offset: req.offset,
+            limit,
+            translated_query: translated
+                .as_ref()
+                .map(|t| t.english_query.clone())
+                .or(pack_ascii_fallback),
+            used_mcmod_dict: translated.is_some(),
+        },
+        missing_zh_ids,
+    ))
 }

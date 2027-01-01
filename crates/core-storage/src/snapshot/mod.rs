@@ -21,26 +21,30 @@ pub use self::rollback::rollback_instance_snapshot;
 
 /// Auto-prune automatic protection snapshots (`trigger_reason` starting with `[自动`) beyond 15.
 pub const MAX_AUTO_SNAPSHOTS_PER_INSTANCE: usize = 15;
+const MAX_REMEMBERED_INSTANCE_PATHS: usize = 64;
 
-type RememberedPathsState = (HashMap<String, ResolvedAppPaths>, Option<ResolvedAppPaths>);
-
-static REMEMBERED_PATHS: OnceLock<RwLock<RememberedPathsState>> = OnceLock::new();
+static REMEMBERED_PATHS: OnceLock<RwLock<HashMap<String, ResolvedAppPaths>>> = OnceLock::new();
 
 pub(crate) fn remember_app_paths(instance_id: &str, paths: &ResolvedAppPaths) {
-    let lock = REMEMBERED_PATHS.get_or_init(|| RwLock::new((HashMap::new(), None)));
+    let lock = REMEMBERED_PATHS.get_or_init(|| RwLock::new(HashMap::new()));
     let mut guard = lock.write();
-    guard.0.insert(instance_id.to_string(), paths.clone());
-    guard.1 = Some(paths.clone());
+    if !guard.contains_key(instance_id)
+        && guard.len() >= MAX_REMEMBERED_INSTANCE_PATHS
+        && let Some(victim) = guard.keys().next().cloned()
+    {
+        guard.remove(&victim);
+    }
+    guard.insert(instance_id.to_string(), paths.clone());
 }
 
 fn lookup_remembered_paths(instance_id: &str) -> Option<ResolvedAppPaths> {
     if let Some(lock) = REMEMBERED_PATHS.get() {
         let guard = lock.read();
-        if let Some(p) = guard.0.get(instance_id) {
+        if let Some(p) = guard.get(instance_id) {
             return Some(p.clone());
         }
-        if let Some(p) = &guard.1 {
-            return Some(p.clone());
+        if let Some(any) = guard.values().next() {
+            return Some(any.clone());
         }
     }
     ResolvedAppPaths::resolve_current().ok()
@@ -341,9 +345,23 @@ pub(super) async fn create_instance_snapshot_with_protection(
         created_at: now,
     };
 
+    let mut mod_count = 0i64;
+    let mut rp_count = 0i64;
+    let mut sp_count = 0i64;
+    for f in &manifest.files {
+        match ContentDomain::from_relative_path(&f.relative_path) {
+            Some(ContentDomain::Mods) => mod_count += 1,
+            Some(ContentDomain::ResourcePacks) => rp_count += 1,
+            Some(ContentDomain::ShaderPacks) => sp_count += 1,
+            None => {}
+        }
+    }
+    let counts = (mod_count, rp_count, sp_count, manifest.files.len() as i64);
+
     let pruned_archives = db
-        .create_snapshot_with_refs_protected(
+        .create_snapshot_with_counts_and_refs_protected(
             &row,
+            counts,
             &blob_hashes,
             Some(MAX_AUTO_SNAPSHOTS_PER_INSTANCE),
             protected_snapshot_id,
@@ -374,37 +392,106 @@ pub(super) async fn create_instance_snapshot_with_protection(
     Ok(manifest_to_dto(&row, &manifest, pinned_count))
 }
 
-/// Lists all Time Machine snapshots for an instance (newest first).
+/// Lists all Time Machine snapshots for an instance (newest first) using lightweight integer
+/// count columns on `read_pool` (0 bytes of `manifest_json` deserialized on v3+ rows; lazy
+/// one-time backfill for legacy rows).
 pub async fn list_instance_snapshots_dtos(
     db: &Database,
     instance_id: &str,
 ) -> AppResult<Vec<InstanceSnapshotDto>> {
-    let rows = db.list_instance_snapshots(instance_id).await?;
+    let rows = db
+        .list_instance_snapshot_light_summaries(instance_id)
+        .await?;
+    let paths_opt = lookup_remembered_paths(instance_id);
     let mut out = Vec::with_capacity(rows.len());
+    let mut backfills: Vec<(String, i64, i64, i64, i64)> = Vec::new();
+
     for summary in rows {
-        let manifest: SnapshotManifestV1 = serde_json::from_str(&summary.snapshot.manifest_json)
-            .unwrap_or_else(|_| SnapshotManifestV1 {
-                schema_version: 1,
-                mc_version: String::new(),
-                primary_loader: String::new(),
-                primary_loader_version: None,
-                components: Vec::new(),
-                files: Vec::new(),
-                config_dirs_included: Vec::new(),
-                config_archive_bytes: 0,
-                config_skipped_files: 0,
-                captures_modpack_state: false,
-                modpack_meta_json: None,
-                override_baselines: Vec::new(),
-                captures_peer_sync_state: false,
-                peer_sync_fingerprint: None,
-            });
-        out.push(manifest_to_dto(
-            &summary.snapshot,
-            &manifest,
-            summary.pinned_blob_count.max(0) as u32,
-        ));
+        let (mod_count, rp_count, sp_count, total_files, legacy_archive_bytes) =
+            if summary.total_tracked_files >= 0 {
+                (
+                    summary.mod_count.max(0) as u32,
+                    summary.resourcepack_count.max(0) as u32,
+                    summary.shaderpack_count.max(0) as u32,
+                    summary.total_tracked_files.max(0) as u32,
+                    None,
+                )
+            } else {
+                let manifest: SnapshotManifestV1 = summary
+                    .legacy_manifest_json
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok())
+                    .unwrap_or_else(|| SnapshotManifestV1 {
+                        schema_version: 1,
+                        mc_version: String::new(),
+                        primary_loader: String::new(),
+                        primary_loader_version: None,
+                        components: Vec::new(),
+                        files: Vec::new(),
+                        config_dirs_included: Vec::new(),
+                        config_archive_bytes: 0,
+                        config_skipped_files: 0,
+                        captures_modpack_state: false,
+                        modpack_meta_json: None,
+                        override_baselines: Vec::new(),
+                        captures_peer_sync_state: false,
+                        peer_sync_fingerprint: None,
+                    });
+                let mut m = 0u32;
+                let mut r = 0u32;
+                let mut s = 0u32;
+                for f in &manifest.files {
+                    match ContentDomain::from_relative_path(&f.relative_path) {
+                        Some(ContentDomain::Mods) => m += 1,
+                        Some(ContentDomain::ResourcePacks) => r += 1,
+                        Some(ContentDomain::ShaderPacks) => s += 1,
+                        None => {}
+                    }
+                }
+                let tot = manifest.files.len() as u32;
+                backfills.push((
+                    summary.id.clone(),
+                    i64::from(m),
+                    i64::from(r),
+                    i64::from(s),
+                    i64::from(tot),
+                ));
+                (m, r, s, tot, Some(manifest.config_archive_bytes))
+            };
+
+        let archive_bytes = if let Some(b) = legacy_archive_bytes {
+            b
+        } else if let Some(ref stored) = summary.config_archive_path {
+            paths_opt
+                .as_ref()
+                .map(|p| resolve_snapshot_archive_path(p, &summary.instance_id, stored))
+                .and_then(|p| fs::metadata(p).ok())
+                .map(|m| m.len())
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        out.push(InstanceSnapshotDto {
+            id: summary.id,
+            instance_id: summary.instance_id,
+            is_auto: summary.trigger_reason.starts_with("[自动"),
+            trigger_reason: summary.trigger_reason,
+            created_at_ms: SafeJsUint::new_saturating(summary.created_at.max(0) as u64),
+            total_files,
+            mod_count,
+            resourcepack_count: rp_count,
+            shaderpack_count: sp_count,
+            pinned_blob_count: summary.pinned_blob_count.max(0) as u32,
+            config_archive_bytes: SafeJsUint::new_saturating(archive_bytes),
+            has_config_archive: summary.config_archive_path.is_some(),
+        });
     }
+
+    if !backfills.is_empty() {
+        let _ = db.backfill_snapshot_counts_batch(&backfills).await;
+    }
+
     Ok(out)
 }
 

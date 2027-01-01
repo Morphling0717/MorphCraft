@@ -12,6 +12,7 @@ import {
 } from "three";
 
 import type { McBlockTextureDto } from "../bindings";
+import { solvePedestalWorldPosition } from "../camp-ui/campLayout";
 import type { NavTab } from "../hooks/useAppSubscriptions";
 import {
   type CampStationId,
@@ -39,6 +40,8 @@ interface BasecampSceneCanvasProps {
   slimArms: boolean;
   nav: NavTab;
   chestModalOpen: boolean;
+  newVersionOpen?: boolean;
+  instanceOptionsOpen?: boolean;
   isDownloading: boolean;
   isP2pActive: boolean;
   hasActiveCrash: boolean;
@@ -64,6 +67,8 @@ export function BasecampSceneCanvas({
   slimArms,
   nav,
   chestModalOpen,
+  newVersionOpen = false,
+  instanceOptionsOpen = false,
   isDownloading,
   isP2pActive,
   hasActiveCrash,
@@ -77,11 +82,14 @@ export function BasecampSceneCanvas({
   const introPlaying = useCampStore((s) => s.introPlaying);
   const introRunId = useCampStore((s) => s.introRunId);
   const campDaylight = useCampStore((s) => s.campDaylight);
+  const campDimension = useCampStore((s) => s.campDimension);
+  const portalTransition = useCampStore((s) => s.portalTransition);
   const characterPose = useCampStore((s) => s.characterPose);
   const cartridgeHopSeq = useCampStore((s) => s.cartridgeHopSeq);
   const skinSpinSeq = useCampStore((s) => s.skinSpinSeq);
   const launchLeapSeq = useCampStore((s) => s.launchLeapSeq);
   const pokeSeq = useCampStore((s) => s.pokeSeq);
+  const chestRummageSeq = useCampStore((s) => s.chestRummageSeq);
 
   const completeIntro = useCampStore((s) => s.completeIntro);
   const skipIntro = useCampStore((s) => s.skipIntro);
@@ -90,30 +98,49 @@ export function BasecampSceneCanvas({
   const pushKnockRipple = useCampStore((s) => s.pushKnockRipple);
   const triggerPoke = useCampStore((s) => s.triggerPoke);
 
+  const blocksRef = useRef(blocks);
+  blocksRef.current = blocks;
+
   const liveFlagsRef = useRef({
     nav,
     chestModalOpen,
+    newVersionOpen,
+    instanceOptionsOpen,
     isDownloading,
     isP2pActive,
     hasActiveCrash,
     isGameRunning,
     campDaylight,
+    campDimension,
+    portalTransition,
     characterPose,
     introPlaying,
     selectedLoaderLabel,
+    skinDataUrl,
+    capeDataUrl,
+    slimArms,
+    reducedMotion,
     onActivateStation,
   });
   liveFlagsRef.current = {
     nav,
     chestModalOpen,
+    newVersionOpen,
+    instanceOptionsOpen,
     isDownloading,
     isP2pActive,
     hasActiveCrash,
     isGameRunning,
     campDaylight,
+    campDimension,
+    portalTransition,
     characterPose,
     introPlaying,
     selectedLoaderLabel,
+    skinDataUrl,
+    capeDataUrl,
+    slimArms,
+    reducedMotion,
     onActivateStation,
   };
 
@@ -159,6 +186,11 @@ export function BasecampSceneCanvas({
     sceneRefs.current.world?.setPedestalArchetype(arch);
   }, [selectedLoaderLabel]);
 
+  // Sync Overworld <-> Nether 3D island & pedestal dimension
+  useEffect(() => {
+    sceneRefs.current.world?.setDimension(campDimension);
+  }, [campDimension]);
+
   useEffect(() => {
     if (cartridgeHopSeq > 0) sceneRefs.current.choreo?.triggerCartridgeHop();
   }, [cartridgeHopSeq]);
@@ -174,6 +206,10 @@ export function BasecampSceneCanvas({
   useEffect(() => {
     if (pokeSeq > 0) sceneRefs.current.choreo?.triggerPoke();
   }, [pokeSeq]);
+
+  useEffect(() => {
+    if (chestRummageSeq > 0) sceneRefs.current.choreo?.triggerChestRummage();
+  }, [chestRummageSeq]);
 
   // Core Single-Scene WebGL Lifecycle
   useEffect(() => {
@@ -214,6 +250,7 @@ export function BasecampSceneCanvas({
 
     let rafId: number | null = null;
     let lastAnchorPushMs = 0;
+    let heroStageRightBoundaryX = Math.round((window.innerWidth || 1240) * 0.68);
 
     const syncViewportSize = () => {
       const w = Math.max(320, window.innerWidth);
@@ -222,17 +259,18 @@ export function BasecampSceneCanvas({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
 
-      // Keep the Right-Side Hero Biome Pedestal centered inside the right ~32% column!
-      const clampedAspect = Math.min(2.15, Math.max(1.25, camera.aspect));
+      // Exact camera-ray unprojection + 14-corner anti-occlusion depth guard!
+      const solved = solvePedestalWorldPosition(w, h);
+      heroStageRightBoundaryX = solved.layout.stageRightBoundaryX;
       sceneRefs.current.world?.setPedestalPosition(
-        3.32 * clampedAspect,
-        -0.35,
-        1.25,
+        solved.x,
+        solved.y,
+        solved.z,
       );
     };
 
     const isRightCharacterZone = (clientX: number) =>
-      clientX >= (window.innerWidth || 1240) * 0.67;
+      clientX >= heroStageRightBoundaryX;
 
     const updateHoverRaycast = (clientX: number, clientY: number) => {
       const w = window.innerWidth || 1240;
@@ -321,27 +359,40 @@ export function BasecampSceneCanvas({
       }
     };
 
+    const onPointerCancel = (e: PointerEvent) => {
+      if (!orbitDragging) return;
+      orbitDragging = false;
+      canvas.style.cursor = "default";
+      if (canvas.hasPointerCapture(e.pointerId)) {
+        canvas.releasePointerCapture(e.pointerId);
+      }
+    };
+
     canvas.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     canvas.addEventListener("pointerup", onPointerUp);
+    canvas.addEventListener("pointercancel", onPointerCancel);
+    canvas.addEventListener("lostpointercapture", onPointerCancel);
     window.addEventListener("resize", syncViewportSize);
 
-    void buildCampTextureAtlas(texturesKey, blocks).then((atlas) => {
+    void buildCampTextureAtlas(texturesKey, blocksRef.current).then((atlas) => {
       if (disposed) {
         atlas.dispose();
         return;
       }
 
+      const cur = liveFlagsRef.current;
       const world = buildCampWorld(atlas);
       world.setPedestalArchetype(
-        classifyPedestalArchetype(liveFlagsRef.current.selectedLoaderLabel),
+        classifyPedestalArchetype(cur.selectedLoaderLabel),
       );
+      world.setDimension(cur.campDimension);
       const props = buildCharacterVoxelProps(atlas);
       world.pedestalGroup.add(props.pedestalOreGroup);
 
       const choreo = new PlayerChoreographer(props);
-      choreo.setSkinAndCape(skinDataUrl, capeDataUrl, slimArms);
-      if (!liveFlagsRef.current.introPlaying || reducedMotion) {
+      choreo.setSkinAndCape(cur.skinDataUrl, cur.capeDataUrl, cur.slimArms);
+      if (!cur.introPlaying || cur.reducedMotion) {
         choreo.skipToLanded();
       } else {
         choreo.startIntro();
@@ -353,6 +404,7 @@ export function BasecampSceneCanvas({
       setSceneReady(true);
 
       let prevMs = performance.now();
+      let wasPortalDiving = false;
       const projTemp = new Vector3();
 
       const animate = (nowMs: number) => {
@@ -368,28 +420,81 @@ export function BasecampSceneCanvas({
         const timeSec = nowMs * 0.001;
         const flags = liveFlagsRef.current;
 
-        // Keep camera steady during the opening foreground act, then smoothly allow gentle parallax!
-        const pWeight = choreo.isIntroActive() ? 0 : 1;
-        camera.position.x +=
-          (0.35 + parallaxX * pWeight - camera.position.x) * Math.min(1, dt * 4);
-        camera.position.y +=
-          (7.5 + parallaxY * pWeight - camera.position.y) * Math.min(1, dt * 4);
-        camera.lookAt(0.35, 1.35, -0.4);
+        const isDivingIntoPortal =
+          flags.portalTransition.phase === "entering-dive";
+        const stageModalOpen =
+          flags.chestModalOpen ||
+          flags.newVersionOpen ||
+          flags.instanceOptionsOpen ||
+          flags.nav !== "launchpad";
 
-        const targetAmb = flags.campDaylight ? 2.35 : 1.82;
-        const targetSun = flags.campDaylight ? 1.75 : 1.25;
-        ambientLight.intensity += (targetAmb - ambientLight.intensity) * Math.min(1, dt * 6);
-        sunLight.intensity += (targetSun - sunLight.intensity) * Math.min(1, dt * 6);
+        if (isDivingIntoPortal) {
+          wasPortalDiving = true;
+          const u = Math.min(
+            1,
+            Math.max(0, (nowMs - flags.portalTransition.startedAtMs) / 250),
+          );
+          const ease = u * u * (3 - 2 * u);
+          camera.position.set(
+            0.35 + (-1.05 - 0.35) * ease,
+            7.5 + (3.15 - 7.5) * ease,
+            15.8 + (1.85 - 15.8) * ease,
+          );
+          camera.lookAt(
+            0.35 + (-1.1 - 0.35) * ease,
+            1.35 + (2.65 - 1.35) * ease,
+            -0.4 + (-2.5 - -0.4) * ease,
+          );
+        } else {
+          // Behind the peak purple veil, snap back cleanly to the stage vantage so there is zero backward camera whiplash
+          if (wasPortalDiving) {
+            wasPortalDiving = false;
+            camera.position.set(0.14, 7.22, 15.05);
+          }
+          const pWeight = choreo.isIntroActive() ? 0 : 1;
+          const targetCamX = stageModalOpen ? 0.14 : 0.35;
+          const targetCamY = stageModalOpen ? 7.22 : 7.5;
+          const targetCamZ = stageModalOpen ? 15.05 : 15.8;
+          camera.position.x +=
+            (targetCamX + parallaxX * pWeight - camera.position.x) *
+            Math.min(1, dt * 4.2);
+          camera.position.y +=
+            (targetCamY + parallaxY * pWeight - camera.position.y) *
+            Math.min(1, dt * 4.2);
+          camera.position.z +=
+            (targetCamZ - camera.position.z) * Math.min(1, dt * 4.2);
+          camera.lookAt(
+            stageModalOpen ? 0.16 : 0.35,
+            1.35,
+            -0.4,
+          );
+        }
+
+        const isNether = flags.campDimension === "nether";
+        ambientLight.color.setHex(isNether ? 0xffc8c8 : 0xdde7ff);
+        sunLight.color.setHex(isNether ? 0xff8a65 : 0xfff4e0);
+        const targetAmb = isNether ? 2.05 : flags.campDaylight ? 2.35 : 1.82;
+        const targetSun = isNether ? 1.45 : flags.campDaylight ? 1.75 : 1.25;
+        ambientLight.intensity +=
+          (targetAmb - ambientLight.intensity) * Math.min(1, dt * 6);
+        sunLight.intensity +=
+          (targetSun - sunLight.intensity) * Math.min(1, dt * 6);
 
         // Keep the Skyblock Island calmly grounded at y = 0 — never shoot or jerk upward!
         world.islandGroup.position.y = 0;
 
+        if (stageModalOpen && hoveredId !== null) {
+          hoveredId = null;
+          setHoveredStation(null);
+        }
+
         atlas.stepAnimations(Math.floor(timeSec * 20));
         world.updateTick(timeSec, dt, {
-          hoveredStation: hoveredId,
+          hoveredStation: stageModalOpen ? null : hoveredId,
           chestOpen: flags.chestModalOpen,
-          p2pActive: flags.isP2pActive,
-          redstoneActive: flags.nav === "settings",
+          enchantingOpen: flags.nav === "marketplace",
+          p2pActive: flags.isP2pActive || flags.nav === "multiplayer",
+          redstoneActive: flags.nav === "settings" || flags.instanceOptionsOpen,
           daylight: flags.campDaylight,
         });
 
@@ -406,6 +511,7 @@ export function BasecampSceneCanvas({
           pedestalTopWorldPos: world.getPedestalTopWorldPos(),
           portalTargetWorldPos: world.portalTargetWorldPos,
           poseMode: flags.characterPose,
+          chestOpen: flags.chestModalOpen,
           isDownloading: flags.isDownloading,
           isP2pActive: flags.isP2pActive,
           hasActiveCrash: flags.hasActiveCrash,
@@ -453,6 +559,8 @@ export function BasecampSceneCanvas({
       canvas.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);
+      canvas.removeEventListener("pointercancel", onPointerCancel);
+      canvas.removeEventListener("lostpointercapture", onPointerCancel);
       window.removeEventListener("resize", syncViewportSize);
 
       sceneRefs.current.choreo?.dispose();
@@ -467,8 +575,10 @@ export function BasecampSceneCanvas({
       };
       renderer.dispose();
     };
+    // Rebuild WebGL atlas ONLY when `texturesKey` (sourceLabel / resourcepack) changes,
+    // NEVER on mere Hotbar instance switches sharing the same texture pack!
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [texturesKey, blocks]);
+  }, [texturesKey]);
 
   return (
     <canvas
@@ -476,7 +586,7 @@ export function BasecampSceneCanvas({
       className={`fixed inset-0 z-10 h-full w-full transition-opacity duration-500 ${
         sceneReady ? "opacity-100" : "opacity-0"
       }`}
-      aria-label="MorphCraft 3D 微缩体素营地与玩家皮肤舞台"
+      aria-label="MorphCraft 主界面场景"
     />
   );
 }

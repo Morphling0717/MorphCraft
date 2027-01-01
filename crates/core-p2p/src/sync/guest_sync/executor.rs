@@ -230,28 +230,39 @@ pub async fn execute_p2p_environment_sync(
                     p2p_transferred_files += 1;
                 }
 
-                // Tier 3B: P2P resumable chunk transfer for Host config/kubejs/scripts files
+                // Tier 3B: 6-way pipelined P2P chunk transfer for Host config/kubejs/scripts files
+                let total_cfg_files = plan.p2p_config_files.len();
+                let stage_cfg_ref = &staging_dir;
+                let fetcher_ref = fetcher.as_ref();
+                let cfg_results: Vec<AppResult<(RoomSyncFileEntry, PathBuf)>> =
+                    stream::iter(plan.p2p_config_files.into_iter().enumerate())
+                        .map(|(idx, entry)| async move {
+                            if let Some(t) = task {
+                                t.checkpoint().await?;
+                                t.set_message(format!(
+                                    "正在同步房主配置 ({}/{total_cfg_files})：{}",
+                                    idx + 1,
+                                    entry.relative_path
+                                ));
+                            }
+                            let staged = stage_cfg_ref.join(format!("p2p_cfg_{idx:04}.part"));
+                            fetch_file_via_p2p_chunks(
+                                fetcher_ref,
+                                &entry,
+                                &staged,
+                                task.map(Arc::as_ref),
+                            )
+                            .await?;
+                            Ok((entry, staged))
+                        })
+                        .buffer_unordered(6)
+                        .collect()
+                        .await;
+
                 let mut staged_configs: Vec<(RoomSyncFileEntry, PathBuf)> =
-                    Vec::with_capacity(plan.p2p_config_files.len());
-                for (idx, entry) in plan.p2p_config_files.iter().enumerate() {
-                    if let Some(t) = task {
-                        t.checkpoint().await?;
-                        t.set_message(format!(
-                            "正在同步房主配置 ({}/{})：{}",
-                            idx + 1,
-                            plan.p2p_config_files.len(),
-                            entry.relative_path
-                        ));
-                    }
-                    let staged = staging_dir.join(format!("p2p_cfg_{idx:04}.part"));
-                    fetch_file_via_p2p_chunks(
-                        fetcher.as_ref(),
-                        entry,
-                        &staged,
-                        task.map(Arc::as_ref),
-                    )
-                    .await?;
-                    staged_configs.push((entry.clone(), staged));
+                    Vec::with_capacity(total_cfg_files);
+                for res in cfg_results {
+                    staged_configs.push(res?);
                     p2p_transferred_files += 1;
                 }
 

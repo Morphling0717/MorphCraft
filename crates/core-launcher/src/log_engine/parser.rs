@@ -30,6 +30,9 @@ pub struct ParsedLogEvent {
 ///
 /// Immune to chat kaomoji like `happy >w<`, generics `List<log>`, or words like `<log4j:eventually`.
 pub fn is_potential_log4j_start(line: &str) -> Option<usize> {
+    if !line.as_bytes().contains(&b'<') {
+        return None;
+    }
     let lower = line.to_ascii_lowercase();
     let needle = "<log4j:event";
     let mut search_from = 0;
@@ -352,6 +355,23 @@ fn format_epoch_ms_hms(ts_ms: Option<u64>) -> String {
     format!("{h:02}:{m:02}:{s:02}")
 }
 
+fn fast_parse_modern_header_level(text: &str) -> Option<LogLevel> {
+    let rest = text.strip_prefix('[')?;
+    let (_, after_time) = rest.split_once(']')?;
+    let after_ws = after_time.trim_start_matches([' ', '\t']);
+    let bracket_body = after_ws.strip_prefix('[')?;
+    let (inside, _) = bracket_body.split_once(']')?;
+    let (_, lvl) = inside.rsplit_once('/')?;
+    match lvl {
+        "TRACE" | "DEBUG" => Some(LogLevel::Debug),
+        "INFO" => Some(LogLevel::Info),
+        "WARN" | "WARNING" => Some(LogLevel::Warn),
+        "ERROR" | "SEVERE" => Some(LogLevel::Error),
+        "FATAL" | "CRITICAL" => Some(LogLevel::Fatal),
+        _ => None,
+    }
+}
+
 /// Multi-generation plaintext log level classifier with multi-line exception stack continuation,
 /// bare exception class detection, and `[authlib-injector]` stderr info exemption.
 pub fn classify_plain_line(text: &str, stream: LogStreamKind, prev_level: LogLevel) -> LogLevel {
@@ -359,7 +379,12 @@ pub fn classify_plain_line(text: &str, stream: LogStreamKind, prev_level: LogLev
         return LogLevel::Info;
     }
 
-    if let Some(caps) = MODERN_LOG_HEADER_RE.captures(text)
+    if let Some(fast_lvl) = fast_parse_modern_header_level(text) {
+        return fast_lvl;
+    }
+
+    if text.starts_with('[')
+        && let Some(caps) = MODERN_LOG_HEADER_RE.captures(text)
         && let Some(lvl) = caps.name("level")
     {
         return map_level_str(lvl.as_str());

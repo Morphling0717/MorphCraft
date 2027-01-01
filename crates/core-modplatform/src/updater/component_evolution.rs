@@ -11,6 +11,43 @@ use core_types::{AppResult, ResolvedAppPaths};
 use super::common::normalize_optifine_version_for_compare;
 use crate::modpack::NormalizedModpackSpec;
 
+/// Pre-validates composite loader + Minecraft compatibility BEFORE downloading or mutating
+/// `mods/` and `config/` during an in-place modpack update so incompatible component upgrades
+/// fail fast without touching player files.
+pub(super) async fn prevalidate_component_evolution(
+    db: &Database,
+    inst: &InstanceRow,
+    spec: &NormalizedModpackSpec,
+) -> AppResult<()> {
+    let existing_comps = db.list_instance_components(&inst.id).await?;
+    let mut entries: Vec<(String, String, Option<String>)> =
+        vec![(UID_MINECRAFT.to_string(), spec.mc_version.clone(), None)];
+    if inst.mc_version == spec.mc_version {
+        for comp in &existing_comps {
+            if comp.component_uid == UID_LWJGL2 || comp.component_uid == UID_LWJGL3 {
+                entries.push((comp.component_uid.clone(), comp.version.clone(), None));
+            }
+        }
+    }
+    if spec.primary_loader != LoaderKind::Vanilla
+        && let Some(ver) = spec.primary_loader_version.as_deref()
+    {
+        entries.push((
+            spec.primary_loader.component_uid().to_string(),
+            ver.to_string(),
+            None,
+        ));
+    }
+    if let Some(of_ver) = spec.optifine_version.as_deref() {
+        entries.push((UID_OPTIFINE.to_string(), of_ver.to_string(), None));
+    }
+    if let Some(ll_ver) = spec.liteloader_version.as_deref() {
+        entries.push((UID_LITELOADER.to_string(), ll_ver.to_string(), None));
+    }
+    let _ = validate_component_compatibility(&spec.mc_version, &entries)?;
+    Ok(())
+}
+
 /// Evolves `instance_components` during an in-place modpack update when MC or any loader
 /// (`Fabric`/`Quilt`/`Forge`/`NeoForge`/`OptiFine`/`LiteLoader`) changed:
 /// - Preserves custom LWJGL component overrides if `mc_version` stays identical;

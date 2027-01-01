@@ -5,8 +5,8 @@ use core_db::{Database, InstallJobRow};
 use core_installer::ensure_vanilla_files_ready;
 use core_net::NetClient;
 use core_storage::{
-    ContentDomain, apply_add_blob_with_state_now, blob_path_for_sha256, create_instance_snapshot,
-    disk_path_for_instance_file, sync_instance_content, unlink_cas_entry,
+    BatchAddBlobSpec, ContentDomain, apply_add_blobs_batch_now, blob_path_for_sha256,
+    create_instance_snapshot, disk_path_for_instance_file, sync_instance_content, unlink_cas_entry,
 };
 use core_types::{
     AppError, AppResult, InstanceLockManager, ResolvedAppPaths, TaskNode, unix_timestamp_ms,
@@ -18,7 +18,9 @@ use super::common::{
     ModpackCasTarget, TempDirDrop, build_instance_modpack_meta, domain_and_file_from_rel_path,
     instance_game_dir,
 };
-use super::component_evolution::evolve_instance_components_if_changed;
+use super::component_evolution::{
+    evolve_instance_components_if_changed, prevalidate_component_evolution,
+};
 use super::override_merge::{apply_three_way_override_plan, compute_three_way_override_plan};
 use super::source_resolver::resolve_modpack_source_to_archive;
 use super::target_materializer::materialize_modpack_targets;
@@ -75,6 +77,7 @@ pub async fn execute_modpack_in_place_update(
     let spec = tokio::task::spawn_blocking(move || parse_modpack_archive(&archive_for_parse))
         .await
         .map_err(|e| AppError::Internal(format!("解析整合包线程异常: {e}")))??;
+    prevalidate_component_evolution(db, &inst, &spec).await?;
 
     let old_meta: Option<InstanceModpackMeta> = inst
         .modpack_meta_json
@@ -339,6 +342,7 @@ pub async fn execute_modpack_in_place_update(
 
         let mut mods_added = 0u32;
         let mut mods_updated = 0u32;
+        let mut batch_add_specs: Vec<BatchAddBlobSpec> = Vec::with_capacity(new_cas_targets.len());
 
         for target in &new_cas_targets {
             if let Some(node) = task_node {
@@ -407,20 +411,15 @@ pub async fn execute_modpack_in_place_update(
                 target.default_enabled
             };
 
-            apply_add_blob_with_state_now(
-                db,
-                paths,
-                &inst.id,
-                &game_dir,
-                target.domain,
-                &target.file_name,
-                &target.blob.sha256,
-                false,
-                "modpack",
-                effective_enabled,
-                None,
-            )
-            .await?;
+            batch_add_specs.push(BatchAddBlobSpec {
+                domain: target.domain,
+                file_name: target.file_name.clone(),
+                blob_sha256: target.blob.sha256.clone(),
+                force_copy: false,
+                origin: "modpack".to_string(),
+                enabled: effective_enabled,
+                version_locked_override: None,
+            });
 
             let was_upgrade = old_unlocked_by_path.contains_key(&rel_lower)
                 || mid_lower
@@ -433,6 +432,10 @@ pub async fn execute_modpack_in_place_update(
             } else {
                 mods_added += 1;
             }
+        }
+
+        if !batch_add_specs.is_empty() {
+            apply_add_blobs_batch_now(db, paths, &inst.id, &game_dir, &batch_add_specs).await?;
         }
 
         // Step 3: True 3-Way Override Merge (`Base vs Local vs New`) for archive AND remote non-CAS overrides

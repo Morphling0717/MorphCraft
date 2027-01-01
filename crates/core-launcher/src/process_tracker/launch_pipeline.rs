@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::SystemTime;
 
 use core_auth::{AccountClaimRegistry, CredentialVault};
-use core_db::{AccountRow, Database, InstanceRow, RunningProcessRow};
-use core_installer::ensure_vanilla_files_ready;
+use core_db::{AccountRow, Database, InstanceRow};
+use core_installer::{ensure_vanilla_files_ready, invalidate_instance_install_lock};
 use core_java::{ensure_windows_high_performance_gpu, probe_system_memory};
 use core_net::NetClient;
 use core_types::{
@@ -19,21 +19,21 @@ use parking_lot::Mutex;
 use tokio::process::Command;
 use tokio::sync::Notify;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use super::guardian::{GuardianSpawnContext, spawn_process_guardian};
 use super::reconcile::query_os_process_start_time;
 use super::spawn_helpers::{
     NativesDirCleanupGuard, extract_natives_and_strip_signatures,
-    maybe_upgrade_java_for_mod_bytecode, prepare_account_credentials_for_launch,
-    spawn_pipe_pump_task, version_uses_access_token,
+    maybe_upgrade_java_for_mod_bytecode, persist_running_process_record,
+    prepare_account_credentials_for_launch, run_optional_pre_stage_hook, spawn_pipe_pump_task,
+    version_uses_access_token,
 };
 use super::{ActiveProcessEntry, GameProcessManager, RunningInstanceInfo, resolve_game_dir};
 use crate::argfile::SecretArgFileGuard;
 use crate::args::{LaunchArgContext, LaunchTargetOverride, build_launch_command};
 use crate::crash_analyzer::collector::DualZoneProcessBuffer;
-use crate::hooks::{
-    HookEnvContext, build_clean_launch_env, prepare_hook_argv, run_lifecycle_hook_checked,
-};
+use crate::hooks::{HookEnvContext, build_clean_launch_env, prepare_hook_argv};
 use crate::ime_guard::{
     ImeSessionGuard, detect_instance_ingame_ime_mod, watch_and_bind_game_window,
 };
@@ -138,46 +138,32 @@ impl GameProcessManager {
                 let _ = fs::create_dir_all(game_dir.join("server-resource-packs"));
                 ensure_default_chinese_options(&game_dir, &instance.mc_version);
 
-                if let Some(hook) = instance
-                    .pre_load_hook
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                if run_optional_pre_stage_hook(
+                    "Pre-Load",
+                    "正在执行元数据加载前钩子 (pre_load_hook)...",
+                    instance.pre_load_hook.as_deref(),
+                    &instance,
+                    &instance_root,
+                    &game_dir,
+                    instance.java_override_path.as_deref(),
+                    &task_node,
+                    hook_log_cb.clone(),
+                )
+                .await?
+                    && let Some(reloaded) = db.get_instance(&inst_id).await?
                 {
-                    task_node.checkpoint().await?;
-                    task_node.set_message("正在执行元数据加载前钩子 (pre_load_hook)...");
-                    let hctx = HookEnvContext {
-                        instance_id: &instance.id,
-                        instance_name: &instance.name,
-                        instance_root: &instance_root,
-                        game_dir: &game_dir,
-                        java_executable: instance.java_override_path.as_deref(),
-                        java_args_joined: instance.extra_jvm_args.as_deref(),
-                        exit_code: None,
-                        exit_reason: None,
-                    };
-                    run_lifecycle_hook_checked(
-                        "Pre-Load",
-                        hook,
-                        &hctx,
-                        Some(&task_node),
-                        Some(120),
-                        hook_log_cb.clone(),
-                    )
-                    .await?;
-                    if let Some(reloaded) = db.get_instance(&inst_id).await? {
-                        instance = reloaded;
-                    }
+                    instance = reloaded;
                 }
 
                 let _ = core_storage::apply_pending_mutations(db, paths, &instance.id, &game_dir)
                     .await;
 
                 if instance.last_exit_abnormal {
+                    invalidate_instance_install_lock(paths, &instance.id);
                     self.emit_system_line(
                         &instance.id,
                         LogLevel::Warn,
-                        "检测到上次游戏非正常退出，本次启动已自动触发核心依赖库完整性自检"
+                        "检测到上次游戏非正常退出，本次启动已自动失效快速指纹锁并触发核心依赖库全量 SHA-1 自检"
                             .to_string(),
                     );
                 }
@@ -223,33 +209,18 @@ impl GameProcessManager {
                     .await?;
 
                 task_node.checkpoint().await?;
-                if let Some(hook) = instance
-                    .pre_launch_hook
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    task_node.set_message("正在执行启动前钩子命令 (pre_launch_hook)...");
-                    let hctx = HookEnvContext {
-                        instance_id: &instance.id,
-                        instance_name: &instance.name,
-                        instance_root: &instance_root,
-                        game_dir: &game_dir,
-                        java_executable: Some(&prepared.java_runtime.javaw_path),
-                        java_args_joined: instance.extra_jvm_args.as_deref(),
-                        exit_code: None,
-                        exit_reason: None,
-                    };
-                    run_lifecycle_hook_checked(
-                        "Pre-Launch",
-                        hook,
-                        &hctx,
-                        Some(&task_node),
-                        Some(120),
-                        hook_log_cb.clone(),
-                    )
-                    .await?;
-                }
+                let _ = run_optional_pre_stage_hook(
+                    "Pre-Launch",
+                    "正在执行启动前钩子命令 (pre_launch_hook)...",
+                    instance.pre_launch_hook.as_deref(),
+                    &instance,
+                    &instance_root,
+                    &game_dir,
+                    Some(&prepared.java_runtime.javaw_path),
+                    &task_node,
+                    hook_log_cb.clone(),
+                )
+                .await?;
 
                 let launch_id = Uuid::now_v7().simple().to_string();
                 let java_exe_to_spawn = PathBuf::from(&prepared.java_runtime.javaw_path);
@@ -267,7 +238,15 @@ impl GameProcessManager {
                     prepared.classpath_jars.clone(),
                 )
                 .await?;
-                let mut natives_guard = NativesDirCleanupGuard(Some(natives_dir.clone()));
+                let is_cached_natives = natives_dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("natives-cache-"));
+                let mut natives_guard = if is_cached_natives {
+                    NativesDirCleanupGuard(None)
+                } else {
+                    NativesDirCleanupGuard(Some(natives_dir.clone()))
+                };
 
                 let mem_info = probe_system_memory(prepared.java_runtime.arch);
                 let max_mb = if instance.jvm_memory_mode == "manual" {
@@ -283,7 +262,7 @@ impl GameProcessManager {
                     && auth_token.len() > 4
                     && version_uses_access_token(&prepared.version_json)
                 {
-                    SecretArgFileGuard::create_for_token(&instance_root, &auth_token)?
+                    SecretArgFileGuard::create_for_token(&game_dir, &auth_token)?
                 } else {
                     None
                 };
@@ -469,22 +448,15 @@ impl GameProcessManager {
                 ),
             );
 
-            let running_row = RunningProcessRow {
-                pid: i64::from(pid),
+            persist_running_process_record(
+                db,
+                &instance,
+                &game_dir,
+                pid,
                 os_start_time_sec,
-                instance_id: instance.id.clone(),
-                started_at: started_at_sec,
-                last_accounted_at: started_at_sec,
-                latest_log_path: Some(
-                    game_dir
-                        .join("logs")
-                        .join("latest.log")
-                        .display()
-                        .to_string(),
-                ),
-                post_exit_hook: instance.post_exit_hook.clone(),
-            };
-            let _ = db.record_running_process(&running_row).await;
+                started_at_sec,
+            )
+            .await;
 
             let manual_stop = Arc::new(AtomicBool::new(false));
             let exit_done = Arc::new(Notify::new());
@@ -501,14 +473,18 @@ impl GameProcessManager {
                     exit_done: exit_done.clone(),
                 },
             );
+            let _ = self.lifecycle_tx.send(instance.id.clone());
 
-            let secret_vec = if auth_token.len() >= 8 {
+            let mut secret_vec = if auth_token.len() >= 8 && auth_token != "0" && auth_token != "-" {
                 vec![auth_token]
             } else {
                 Vec::new()
             };
-            self.active_secrets
-                .insert(instance.id.clone(), secret_vec.clone());
+            secret_vec.sort_by_key(|s| std::cmp::Reverse(s.len()));
+            self.active_secrets.insert(
+                instance.id.clone(),
+                secret_vec.iter().cloned().map(Zeroizing::new).collect(),
+            );
             let secrets = Arc::new(secret_vec);
             let forensic_buf = Arc::new(Mutex::new(DualZoneProcessBuffer::new()));
 

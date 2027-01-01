@@ -2,12 +2,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
+use std::time::UNIX_EPOCH;
 
 use core_auth::{
     AccountClaimGuard, AccountClaimRegistry, CredentialVault, build_authlib_injector_jvm_args,
     ensure_authlib_injector_jar, prepare_microsoft_launch_token, prepare_yggdrasil_launch_token,
 };
-use core_db::{AccountRow, Database, InstanceRow};
+use core_db::{AccountRow, Database, InstanceRow, RunningProcessRow};
 use core_installer::{
     PreparedVanillaEnvironment, VersionJson, ensure_vanilla_files_ready,
     invalidate_instance_install_lock, strip_zip_entries_raw_copy,
@@ -17,14 +18,48 @@ use core_net::NetClient;
 use core_types::{AppError, AppResult, ResolvedAppPaths, TaskNode};
 use parking_lot::Mutex;
 use tokio::io::AsyncRead;
-use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use super::GameProcessManager;
 use crate::argfile::SecretArgFileGuard;
 use crate::crash_analyzer::collector::DualZoneProcessBuffer;
-use crate::log_stream::{LogLevel, LogStreamKind, pump_resilient_log_stream};
-use crate::natives::{cleanup_stale_natives_dirs, extract_natives_isolated};
+use crate::hooks::{HookEnvContext, run_lifecycle_hook_checked};
+use crate::log_stream::{LogLevel, LogStreamKind, pump_resilient_log_stream_direct};
+use crate::natives::prepare_natives_cached;
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run_optional_pre_stage_hook<F>(
+    stage_name: &'static str,
+    status_msg: &str,
+    raw_hook: Option<&str>,
+    instance: &InstanceRow,
+    instance_root: &Path,
+    game_dir: &Path,
+    java_executable: Option<&str>,
+    task_node: &Arc<TaskNode>,
+    log_cb: F,
+) -> AppResult<bool>
+where
+    F: Fn(LogLevel, String) + Send + Sync + Clone + 'static,
+{
+    let Some(hook) = raw_hook.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(false);
+    };
+    task_node.checkpoint().await?;
+    task_node.set_message(status_msg.to_string());
+    let hctx = HookEnvContext {
+        instance_id: &instance.id,
+        instance_name: &instance.name,
+        instance_root,
+        game_dir,
+        java_executable,
+        java_args_joined: instance.extra_jvm_args.as_deref(),
+        exit_code: None,
+        exit_reason: None,
+    };
+    run_lifecycle_hook_checked(stage_name, hook, &hctx, Some(task_node), Some(120), log_cb).await?;
+    Ok(true)
+}
 
 pub(super) struct NativesDirCleanupGuard(pub(super) Option<PathBuf>);
 impl Drop for NativesDirCleanupGuard {
@@ -160,25 +195,56 @@ pub(super) async fn extract_natives_and_strip_signatures(
     base_classpath: Vec<PathBuf>,
 ) -> AppResult<(PathBuf, Vec<PathBuf>)> {
     tokio::task::spawn_blocking(move || -> AppResult<(PathBuf, Vec<PathBuf>)> {
-        cleanup_stale_natives_dirs(&instance_root, None);
-        let natives_dir = extract_natives_isolated(&instance_root, &launch_id, &native_jars)?;
-        let mut inner_guard = NativesDirCleanupGuard(Some(natives_dir.clone()));
+        let natives_dir = prepare_natives_cached(&instance_root, &launch_id, &native_jars)?;
+        let is_cached = natives_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("natives-cache-"));
+        let mut inner_guard = if is_cached {
+            NativesDirCleanupGuard(None)
+        } else {
+            NativesDirCleanupGuard(Some(natives_dir.clone()))
+        };
 
         let mut effective_cp = base_classpath;
         if strip_sigs && client_jar.is_file() {
             let bin_dir = instance_root.join("bin");
             fs::create_dir_all(&bin_dir).map_err(|e| AppError::io("创建实例隔离 bin 目录", e))?;
             let stripped_jar = bin_dir.join(format!("stripped-{client_jar_filename}"));
-            if stripped_jar.is_file() {
+            let stamp_path = bin_dir.join(format!("stripped-{client_jar_filename}.stamp"));
+            let src_stamp = fs::metadata(&client_jar)
+                .ok()
+                .map(|m| {
+                    let mt = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0);
+                    format!("{}:{mt}", m.len())
+                })
+                .unwrap_or_default();
+            let already_valid = !src_stamp.is_empty()
+                && stripped_jar.is_file()
+                && fs::read_to_string(&stamp_path)
+                    .ok()
+                    .is_some_and(|s| s.trim() == src_stamp);
+
+            if !already_valid {
+                if stripped_jar.is_file() {
+                    let _ = core_storage::unseal_file_writable(&stripped_jar);
+                }
+                fs::copy(&client_jar, &stripped_jar)
+                    .map_err(|e| AppError::io("复制客户端核心用于剥离签名", e))?;
                 let _ = core_storage::unseal_file_writable(&stripped_jar);
+                let _ = strip_zip_entries_raw_copy(
+                    &stripped_jar,
+                    &["META-INF/MOJANG_C.DSA", "META-INF/MOJANG_C.SF"],
+                )?;
+                if !src_stamp.is_empty() {
+                    let _ = fs::write(&stamp_path, src_stamp.as_bytes());
+                }
             }
-            fs::copy(&client_jar, &stripped_jar)
-                .map_err(|e| AppError::io("复制客户端核心用于剥离签名", e))?;
-            let _ = core_storage::unseal_file_writable(&stripped_jar);
-            let _ = strip_zip_entries_raw_copy(
-                &stripped_jar,
-                &["META-INF/MOJANG_C.DSA", "META-INF/MOJANG_C.SF"],
-            )?;
             for entry in &mut effective_cp {
                 if *entry == client_jar {
                     *entry = stripped_jar.clone();
@@ -208,13 +274,7 @@ where
     R: AsyncRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
-        let (local_tx, mut local_rx) = mpsc::channel(256);
-        let fwd = tokio::spawn(async move {
-            while let Some(batch) = local_rx.recv().await {
-                mgr.record_and_broadcast_batch(batch);
-            }
-        });
-        pump_resilient_log_stream(
+        pump_resilient_log_stream_direct(
             pipe,
             instance_id,
             stream_kind,
@@ -223,10 +283,9 @@ where
             uses_wrapper,
             seq_counter,
             Some(forensic_buf),
-            local_tx,
+            move |batch| mgr.record_and_broadcast_batch(batch),
         )
         .await;
-        let _ = fwd.await;
     })
 }
 
@@ -247,4 +306,30 @@ pub(super) fn version_uses_access_token(vj: &VersionJson) -> bool {
         });
     }
     false
+}
+
+pub(super) async fn persist_running_process_record(
+    db: &Database,
+    instance: &InstanceRow,
+    game_dir: &Path,
+    pid: u32,
+    os_start_time_sec: i64,
+    started_at_sec: i64,
+) {
+    let running_row = RunningProcessRow {
+        pid: i64::from(pid),
+        os_start_time_sec,
+        instance_id: instance.id.clone(),
+        started_at: started_at_sec,
+        last_accounted_at: started_at_sec,
+        latest_log_path: Some(
+            game_dir
+                .join("logs")
+                .join("latest.log")
+                .display()
+                .to_string(),
+        ),
+        post_exit_hook: instance.post_exit_hook.clone(),
+    };
+    let _ = db.record_running_process(&running_row).await;
 }

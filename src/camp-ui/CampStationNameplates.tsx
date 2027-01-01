@@ -1,11 +1,7 @@
 import {
-   Archive,
-  Compass,
-  Hammer,
-  SlidersHorizontal,
-  Users,
-} from "lucide-react";
-
+  type McIconName,
+  McSpriteIcon,
+} from "../components/mc-icons/McSpriteIcon";
 import { type CampStationId, useCampStore } from "../stores/campStore";
 
 interface CampStationNameplatesProps {
@@ -20,37 +16,31 @@ const STATION_META: Record<
   CampStationId,
   {
     title: string;
-    defaultSub: string;
     hotkey?: string;
-    icon: typeof Hammer;
+    icon: McIconName;
   }
 > = {
   crafting: {
-    title: "工作台",
-    defaultSub: "新建版本 · 导入包",
+    title: "新建版本",
     hotkey: "N",
-    icon: Hammer,
+    icon: "crafting_table",
   },
   chest: {
-    title: "储物箱",
-    defaultSub: "Mod · 光影 · 存档",
+    title: "Mod 管理",
     hotkey: "E",
-    icon: Archive,
+    icon: "chest",
   },
   enchanting: {
-    title: "附魔书亭",
-    defaultSub: "下载 Mod 与整合包",
-    icon: Compass,
+    title: "下载",
+    icon: "enchanting_table",
   },
   portal: {
-    title: "下界传送门",
-    defaultSub: "免公网联机大厅",
-    icon: Users,
+    title: "联机",
+    icon: "ender_pearl",
   },
   redstone: {
-    title: "红石讲台",
-    defaultSub: "全局设置与缓存",
-    icon: SlidersHorizontal,
+    title: "设置",
+    icon: "comparator",
   },
 };
 
@@ -70,7 +60,7 @@ export function CampStationNameplates({
 
   return (
     <>
-      {/* Fourth-Wall Glass-Knock Pixel Shockwave Rings */}
+      {/* Screen-Glass Knock Pixel Shockwave Rings */}
       {knockRipples.map((r) => (
         <div
           key={r.id}
@@ -80,34 +70,33 @@ export function CampStationNameplates({
         />
       ))}
 
-      {/* Whisper skip hint during the 1.72s opening animation */}
+      {/* Skip hint during opening animation */}
       {introPlaying && (
         <button
           type="button"
           onClick={skipIntro}
-          className="mc-slab pointer-events-auto fixed bottom-5 left-1/2 z-40 -translate-x-1/2 px-3.5 py-1.5 text-[11px] font-bold tracking-wide text-white/80 transition hover:text-white"
+          className="mc-btn-3d pointer-events-auto fixed bottom-5 left-1/2 z-40 -translate-x-1/2 px-3.5 py-1.5 text-xs font-extrabold"
         >
-          点击任意处或按 空格 跳过登场动画
+          跳过动画
         </button>
       )}
 
-      {/* 5 Floating Minecraft Entity Nameplates anchored to 3D Camp Stations */}
+      {/* 5 Floating Vanilla Stone Plaques anchored to 3D Camp Stations */}
       {visible &&
         (Object.keys(STATION_META) as CampStationId[]).map((id) => {
           const anchor = stationAnchors[id];
           if (!anchor?.visible || anchor.x <= 0 || anchor.y <= 0) return null;
           const meta = STATION_META[id];
-          const Icon = meta.icon;
           const isHovered = hoveredStation === id;
 
-          let subText = meta.defaultSub;
-          if (id === "chest") {
+          let subText: string | null = null;
+          if (id === "chest" && (modCount > 0 || worldCount > 0)) {
             subText =
-              modCount > 0 || worldCount > 0
+              worldCount > 0
                 ? `${modCount} 个 Mod · ${worldCount} 个存档`
-                : "Mod · 光影 · 存档";
+                : `${modCount} 个 Mod`;
           } else if (id === "portal" && p2pActive) {
-            subText = "联机房间运行中";
+            subText = "房间运行中";
           }
 
           return (
@@ -130,30 +119,24 @@ export function CampStationNameplates({
                 top: `${Math.max(66, anchor.y)}px`,
               }}
             >
-              <Icon
-                className="h-3.5 w-3.5 shrink-0"
-                style={{
-                  color:
-                    id === "portal" && p2pActive
-                      ? "#c084fc"
-                      : "var(--mc-accent)",
-                }}
-              />
+              <McSpriteIcon name={meta.icon} size={18} />
               <div className="leading-tight">
-                <div className="flex items-center gap-1.5 text-xs font-black text-white">
+                <div className="flex items-center gap-1.5 text-xs font-black">
                   <span>{meta.title}</span>
                   {id === "portal" && p2pActive && (
-                    <span className="inline-block h-2 w-2 animate-pulse bg-purple-400" />
+                    <span className="inline-block h-2 w-2 animate-pulse bg-[#80ff20]" />
                   )}
                   {meta.hotkey && (
-                    <span className="border border-white/20 bg-black/50 px-1 font-mono text-[9px] font-bold text-white/70">
+                    <span className="border border-black/60 bg-black/35 px-1 font-mono text-[9px] font-bold text-white/90">
                       {meta.hotkey}
                     </span>
                   )}
                 </div>
-                <div className="text-[10px] font-semibold text-white/65">
-                  {subText}
-                </div>
+                {subText && (
+                  <div className="text-[10px] font-bold text-white/85">
+                    {subText}
+                  </div>
+                )}
               </div>
             </button>
           );

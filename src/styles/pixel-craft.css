@@ -1,18 +1,11 @@
-/* Pure Minecraft Pixel-Mechanical Design System — Living Voxel Basecamp */
+/* Authentic Vanilla Minecraft Stone GUI & Hotbar Design System (generic_54.png / widgets.png) */
 
 :root {
   --camp-sky-top: #090d18;
   --camp-sky-mid: #121a2d;
   --camp-sky-bot: #1c2233;
-  --mc-panel-bg: #1c1e26;
-  --mc-panel-surface: #252833;
-  --mc-panel-inset: #13151b;
-  --mc-border-outer: #07080c;
-  --mc-bevel-hi: rgba(255, 255, 255, 0.16);
-  --mc-bevel-lo: rgba(0, 0, 0, 0.56);
-  --mc-text: #f5f3ed;
-  --mc-text-muted: rgba(245, 243, 237, 0.68);
-  --mc-text-dim: rgba(245, 243, 237, 0.44);
+  --mc-text: #1f1f1f;
+  --mc-hero-zone-w: clamp(352px, max(28.5vw, 45.5vh), 42vw);
 }
 
 body[data-camp-day="true"] {
@@ -21,22 +14,19 @@ body[data-camp-day="true"] {
   --camp-sky-bot: #b9d7f7;
 }
 
+body[data-camp-dimension="nether"],
+body[data-camp-day="true"][data-camp-dimension="nether"] {
+  --camp-sky-top: #180305;
+  --camp-sky-mid: #34090d;
+  --camp-sky-bot: #541216;
+}
+
 .mc-pixelated {
   image-rendering: pixelated;
   image-rendering: crisp-edges;
 }
 
-/* Pixel-stepped chamfered silhouette (2px / 4px stair-step corners) */
-.mc-step-cut {
-  clip-path: polygon(
-    0 4px, 4px 4px, 4px 0,
-    calc(100% - 4px) 0, calc(100% - 4px) 4px, 100% 4px,
-    100% calc(100% - 4px), calc(100% - 4px) calc(100% - 4px), calc(100% - 4px) 100%,
-    4px 100%, 4px calc(100% - 4px), 0 calc(100% - 4px)
-  );
-}
-
-/* Root Full-Window Basecamp Theater Stage */
+/* Root Full-Window Basecamp Stage */
 .mc-camp-root {
   position: fixed;
   inset: 0;
@@ -53,135 +43,167 @@ body[data-camp-day="true"] {
   transition: background 420ms ease;
 }
 
-/* Crisp Architectural Stone Slab Panel (Zero Border Radius + Double Pixel Bevel) */
+/* Vanilla Minecraft Light Stone Panel (#C6C6C6 + #FFFFFF top-left / #555555 bottom-right) */
 .mc-slab {
   border-radius: 0;
-  background-color: var(--mc-panel-bg);
-  border: 2px solid var(--mc-border-outer);
+  background-color: #c6c6c6;
+  color: #262626;
+  border: 2px solid #000000;
   box-shadow:
-    inset 2px 2px 0 0 var(--mc-bevel-hi),
-    inset -2px -2px 0 0 var(--mc-bevel-lo),
-    0 8px 0 0 rgba(5, 6, 9, 0.52);
+    inset 3px 3px 0 0 #ffffff,
+    inset -3px -3px 0 0 #555555,
+    0 6px 0 0 rgba(0, 0, 0, 0.42),
+    0 14px 28px rgba(0, 0, 0, 0.36);
 }
 
 .mc-slab-inset {
   border-radius: 0;
-  background-color: var(--mc-panel-inset);
-  border: 2px solid var(--mc-border-outer);
+  background-color: #b4b4b4;
+  color: #262626;
+  border: 2px solid #555555;
   box-shadow:
-    inset 2px 2px 0 0 rgba(0, 0, 0, 0.65),
-    inset -2px -2px 0 0 rgba(255, 255, 255, 0.08);
+    inset 2px 2px 0 0 #8b8b8b,
+    inset -2px -2px 0 0 #e8e8e8;
 }
 
-/* Tactile 3D Pixel-Mechanical Push-Button (physically depresses on click) */
+/* Vanilla 18x18 Recessed Inventory Slot (used for 2D player face avatar & previews) */
+.mc-face-slot {
+  border-radius: 0;
+  background-color: #8b8b8b;
+  border: 2px solid #000000;
+  box-shadow:
+    inset 2px 2px 0 0 #373737,
+    inset -2px -2px 0 0 #ffffff;
+}
+
+/* Authentic Vanilla Minecraft Stone Button (widgets.png #8B8B8B -> #7E88BF hover) */
 .mc-btn-3d {
   position: relative;
   border-radius: 0;
-  background-color: var(--mc-panel-surface);
-  color: var(--mc-text);
-  border: 2px solid var(--mc-border-outer);
+  background-color: #8b8b8b;
+  color: #ffffff;
+  text-shadow: 1px 1px 0 #3f3f3f;
+  border: 2px solid #000000;
   box-shadow:
-    inset 2px 2px 0 0 rgba(255, 255, 255, 0.18),
-    inset -2px -2px 0 0 rgba(0, 0, 0, 0.44),
-    0 4px 0 0 var(--mc-border-outer);
+    inset 2px 2px 0 0 #c6c6c6,
+    inset -2px -2px 0 0 #555555,
+    0 3px 0 0 #000000;
   transform: translateY(0);
   transition:
-    transform 65ms cubic-bezier(0.2, 0.9, 0.3, 1),
-    box-shadow 65ms cubic-bezier(0.2, 0.9, 0.3, 1),
-    background-color 120ms ease,
-    filter 120ms ease;
+    transform 60ms cubic-bezier(0.2, 0.9, 0.3, 1),
+    box-shadow 60ms cubic-bezier(0.2, 0.9, 0.3, 1),
+    background-color 90ms ease;
   cursor: pointer;
 }
 
 .mc-btn-3d:hover:not(:disabled) {
-  background-color: #2f3342;
-  filter: brightness(1.07);
+  background-color: #7e88bf;
+  color: #ffffa0;
+  box-shadow:
+    inset 2px 2px 0 0 #aeb8f0,
+    inset -2px -2px 0 0 #4f5785,
+    0 3px 0 0 #000000;
 }
 
-.mc-btn-3d:active:not(:disabled),
-.mc-btn-3d.is-pressed {
-  transform: translateY(3px);
+.mc-btn-3d:active:not(:disabled) {
+  transform: translateY(2px);
   box-shadow:
-    inset 2px 2px 0 0 rgba(0, 0, 0, 0.38),
-    inset -1px -1px 0 0 rgba(255, 255, 255, 0.1),
-    0 1px 0 0 var(--mc-border-outer);
+    inset 2px 2px 0 0 #555555,
+    inset -2px -2px 0 0 #b5b5b5,
+    0 1px 0 0 #000000;
 }
 
 .mc-btn-3d:disabled {
-  opacity: 0.5;
+  background-color: #6b6b6b;
+  color: #b0b0b0;
+  text-shadow: none;
+  box-shadow: none;
   cursor: not-allowed;
 }
 
-/* Heavy Hero Ignition Lever Button ("▶ 启动游戏") */
+/* Official Minecraft Launcher Emerald Green 3D Launch Button (#3C8527) */
 .mc-btn-launch {
   position: relative;
   border-radius: 0;
-  background-color: var(--mc-accent);
-  color: #07110c;
-  border: 2px solid #050709;
+  background-color: #3c8527;
+  color: #ffffff;
+  text-shadow: 2px 2px 0 #1d4d13;
+  border: 2px solid #000000;
   box-shadow:
-    inset 3px 3px 0 0 rgba(255, 255, 255, 0.38),
-    inset -3px -3px 0 0 rgba(0, 0, 0, 0.28),
-    0 6px 0 0 color-mix(in srgb, var(--mc-accent) 42%, #050709),
-    0 8px 0 2px #050709,
-    0 16px 28px rgba(0, 0, 0, 0.48);
+    inset 3px 3px 0 0 #6cc349,
+    inset -3px -3px 0 0 #2a641c,
+    0 5px 0 0 #1d4d13,
+    0 7px 0 2px #000000,
+    0 14px 24px rgba(0, 0, 0, 0.42);
   transform: translateY(0);
   transition:
-    transform 70ms cubic-bezier(0.2, 0.9, 0.3, 1),
-    box-shadow 70ms cubic-bezier(0.2, 0.9, 0.3, 1),
-    filter 120ms ease;
+    transform 65ms cubic-bezier(0.2, 0.9, 0.3, 1),
+    box-shadow 65ms cubic-bezier(0.2, 0.9, 0.3, 1),
+    background-color 100ms ease;
   cursor: pointer;
 }
 
 .mc-btn-launch:hover:not(:disabled) {
-  filter: brightness(1.08);
+  background-color: #4a9d32;
+  box-shadow:
+    inset 3px 3px 0 0 #82da5e,
+    inset -3px -3px 0 0 #2e6e1e,
+    0 5px 0 0 #1d4d13,
+    0 7px 0 2px #000000,
+    0 14px 24px rgba(0, 0, 0, 0.42);
 }
 
 .mc-btn-launch:active:not(:disabled) {
-  transform: translateY(5px);
+  transform: translateY(4px);
   box-shadow:
-    inset 2px 2px 0 0 rgba(0, 0, 0, 0.24),
-    0 1px 0 0 color-mix(in srgb, var(--mc-accent) 42%, #050709),
-    0 3px 0 2px #050709,
-    0 6px 12px rgba(0, 0, 0, 0.4);
+    inset 2px 2px 0 0 #2a641c,
+    0 1px 0 0 #1d4d13,
+    0 3px 0 2px #000000,
+    0 6px 12px rgba(0, 0, 0, 0.36);
 }
 
 .mc-btn-launch.is-stop {
-  background-color: #e11d48;
+  background-color: #b03a3a;
   color: #ffffff;
+  text-shadow: 2px 2px 0 #4a1212;
   box-shadow:
-    inset 3px 3px 0 0 rgba(255, 255, 255, 0.32),
-    inset -3px -3px 0 0 rgba(0, 0, 0, 0.32),
-    0 6px 0 0 #881337,
-    0 8px 0 2px #050709,
-    0 16px 28px rgba(0, 0, 0, 0.48);
+    inset 3px 3px 0 0 #db6b6b,
+    inset -3px -3px 0 0 #6e1f1f,
+    0 5px 0 0 #4a1212,
+    0 7px 0 2px #000000,
+    0 14px 24px rgba(0, 0, 0, 0.42);
+}
+
+.mc-btn-launch.is-stop:hover:not(:disabled) {
+  background-color: #c94444;
 }
 
 .mc-btn-launch.is-pending {
-  background-color: #f59e0b;
-  color: #140e02;
+  background-color: #b47b1d;
+  color: #ffffff;
+  text-shadow: 2px 2px 0 #543606;
   box-shadow:
-    inset 3px 3px 0 0 rgba(255, 255, 255, 0.38),
-    inset -3px -3px 0 0 rgba(0, 0, 0, 0.28),
-    0 6px 0 0 #92400e,
-    0 8px 0 2px #050709,
-    0 16px 28px rgba(0, 0, 0, 0.48);
+    inset 3px 3px 0 0 #e5b24c,
+    inset -3px -3px 0 0 #784f0d,
+    0 5px 0 0 #543606,
+    0 7px 0 2px #000000,
+    0 14px 24px rgba(0, 0, 0, 0.42);
 }
 
-/* Classic Minecraft 9-Slot Hotbar Cartridge Bar */
+/* Authentic Vanilla Minecraft 9-Slot Hotbar (sampled from official widgets.png) */
 .mc-hotbar {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 5px;
+  gap: 2px;
+  padding: 4px;
   border-radius: 0;
-  background-color: rgba(20, 22, 28, 0.94);
-  border: 2px solid #06070a;
+  background-color: #8b8b8b;
+  border: 2px solid #000000;
   box-shadow:
-    inset 2px 2px 0 0 rgba(255, 255, 255, 0.14),
-    inset -2px -2px 0 0 rgba(0, 0, 0, 0.62),
-    0 8px 0 0 rgba(4, 5, 8, 0.65),
-    0 18px 38px rgba(0, 0, 0, 0.52);
+    inset 2px 2px 0 0 #cecece,
+    inset -2px -2px 0 0 #555555,
+    0 6px 0 0 rgba(0, 0, 0, 0.48),
+    0 14px 28px rgba(0, 0, 0, 0.42);
 }
 
 .mc-hotbar-slot {
@@ -189,38 +211,38 @@ body[data-camp-day="true"] {
   width: 58px;
   height: 58px;
   border-radius: 0;
-  background-color: #15171e;
-  border: 2px solid #090a0e;
+  background-color: rgba(34, 34, 34, 0.78);
+  border: none;
   box-shadow:
-    inset 2px 2px 0 0 rgba(0, 0, 0, 0.72),
-    inset -2px -2px 0 0 rgba(255, 255, 255, 0.1);
+    inset 2px 2px 0 0 #373737,
+    inset -2px -2px 0 0 #d6d6d6;
   transition:
-    transform 110ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 120ms ease,
-    box-shadow 120ms ease;
+    transform 100ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 100ms ease,
+    box-shadow 100ms ease;
   cursor: pointer;
 }
 
 .mc-hotbar-slot:hover {
-  background-color: #222633;
+  background-color: rgba(88, 88, 88, 0.85);
 }
 
+/* Official widgets.png 24x24 White-Silver Popping Active Hotbar Selector */
 .mc-hotbar-slot.is-selected {
   z-index: 4;
-  transform: translateY(-4px);
-  background-color: #282d3d;
-  border-color: #f8fafc;
+  transform: translateY(-2px) scale(1.06);
+  background-color: rgba(68, 76, 66, 0.88);
   box-shadow:
-    0 0 0 2px #050608,
-    inset 0 0 0 2px var(--mc-accent),
-    0 6px 0 0 #050608;
+    0 0 0 2px #000000,
+    inset 0 0 0 3px #ffffff,
+    inset 0 0 0 5px #616f5e;
 }
 
-/* Hotbar floating item-name banner (just like switching slots in Minecraft!) */
+/* Hotbar floating item-name text (classic Minecraft shadowed HUD text) */
 @keyframes mc-hotbar-toast {
   0% {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(5px);
   }
   100% {
     opacity: 1;
@@ -229,35 +251,41 @@ body[data-camp-day="true"] {
 }
 
 .mc-hotbar-tooltip {
-  animation: mc-hotbar-toast 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: mc-hotbar-toast 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  text-shadow: 2px 2px 0 #1f1f1f;
 }
 
-/* Floating 3D Camp Station Entity Nameplate */
+/* Floating 3D Scene Station Stone Plaques (widgets.png authentic stone button look) */
 .mc-nameplate {
   position: absolute;
   transform: translate(-50%, -100%);
   border-radius: 0;
   padding: 5px 10px;
-  background-color: rgba(11, 13, 19, 0.88);
-  border: 2px solid #06070a;
+  background-color: #8b8b8b;
+  color: #ffffff;
+  text-shadow: 1px 1px 0 #3f3f3f;
+  border: 2px solid #000000;
   box-shadow:
-    inset 1px 1px 0 0 rgba(255, 255, 255, 0.16),
-    0 4px 0 0 rgba(0, 0, 0, 0.55);
+    inset 2px 2px 0 0 #c6c6c6,
+    inset -2px -2px 0 0 #555555,
+    0 4px 0 0 rgba(0, 0, 0, 0.52);
   transition:
-    opacity 380ms ease,
-    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 150ms ease,
-    background-color 150ms ease;
+    opacity 320ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 90ms ease,
+    box-shadow 90ms ease;
 }
 
 .mc-nameplate.is-hovered,
 .mc-nameplate:hover {
-  transform: translate(-50%, calc(-100% - 5px));
-  background-color: rgba(18, 22, 31, 0.96);
-  border-color: var(--mc-accent);
+  transform: translate(-50%, calc(-100% - 4px));
+  background-color: #7e88bf;
+  color: #ffffa0;
   box-shadow:
-    0 0 0 2px #050608,
-    0 6px 0 0 rgba(0, 0, 0, 0.65);
+    inset 2px 2px 0 0 #aeb8f0,
+    inset -2px -2px 0 0 #4f5785,
+    0 0 0 2px #ffffff,
+    0 6px 0 0 rgba(0, 0, 0, 0.62);
 }
 
 /* Fourth-Wall Screen-Glass Knock Pixel Shockwave Ring */
@@ -282,19 +310,20 @@ body[data-camp-day="true"] {
   z-index: 60;
   transform: translate(-50%, -50%);
   border-style: solid;
-  border-color: #fef08a;
+  border-color: #ffffff;
   box-shadow:
     0 0 0 2px rgba(0, 0, 0, 0.65),
-    inset 0 0 0 2px rgba(250, 204, 21, 0.45);
+    inset 0 0 0 2px rgba(255, 255, 255, 0.45);
   animation: mc-glass-knock 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* Segmented Minecraft XP-Bar Download Progress Strip */
+/* Classic Minecraft Green Segmented XP-Bar Progress Strip */
 .mc-xp-bar {
   position: relative;
   height: 10px;
-  background-color: #0f1218;
-  border: 2px solid #050608;
+  background-color: #1c2b14;
+  border: 2px solid #000000;
+  box-shadow: inset 1px 1px 0 0 #0c1408;
   overflow: hidden;
 }
 
@@ -302,10 +331,10 @@ body[data-camp-day="true"] {
   height: 100%;
   background: repeating-linear-gradient(
     90deg,
-    var(--mc-accent) 0px,
-    var(--mc-accent) 10px,
-    color-mix(in srgb, var(--mc-accent) 68%, #000000) 10px,
-    color-mix(in srgb, var(--mc-accent) 68%, #000000) 12px
+    #80ff20 0px,
+    #80ff20 10px,
+    #3c8527 10px,
+    #3c8527 12px
   );
   transition: width 180ms ease;
 }
@@ -330,30 +359,14 @@ body[data-camp-day="true"] {
   border-radius: 0;
 }
 
-/* Diegetic Left-Sliding Workbench Drawer */
-@keyframes mc-piston-slide-in {
-  from {
-    opacity: 0;
-    transform: translateX(-28px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-.mc-workbench-drawer {
-  animation: mc-piston-slide-in 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-/* Enforce zero-SaaS pixel-mechanical corners inside Workbench Drawers & Modals
-   while preserving small circular status LEDs (`rounded-full` under 14px stays round) */
+/* Enforce crisp square corners inside Drawers & Modals */
 .mc-pixel-scope :is(
     .rounded-lg,
     .rounded-xl,
     .rounded-2xl,
     .rounded-3xl,
-    .rounded-md
+    .rounded-md,
+    .rounded-full
   ) {
   border-radius: 0 !important;
 }

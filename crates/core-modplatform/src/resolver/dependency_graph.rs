@@ -5,11 +5,10 @@ use std::pin::Pin;
 use core_db::Database;
 use core_net::NetClient;
 use core_types::{AppError, AppResult};
+use futures_util::stream::{self, StreamExt};
 use tracing::debug;
 
-use crate::curseforge::{
-    CurseForgeClient, build_curseforge_download_page_url, cf_file_detail_to_version_dto,
-};
+use crate::curseforge::{CurseForgeClient, build_curseforge_download_page_url};
 use crate::mcmod_dict::McmodDictionary;
 use crate::models::{
     PlatformDependencyKind, PlatformFileDto, PlatformSource, PlatformVersionDto,
@@ -18,6 +17,10 @@ use crate::models::{
 use crate::modrinth::ModrinthClient;
 
 use super::installed_index::InstalledIndex;
+use super::meta_cache::{
+    get_cf_file_version_cached, get_cf_mod_cached, get_cf_mod_files_cached, get_mr_project_cached,
+    get_mr_project_versions_cached, get_mr_version_cached, warm_node_into_cache,
+};
 
 pub const MAX_DEPENDENCY_DEPTH: usize = 20;
 
@@ -62,6 +65,46 @@ pub fn quilt_replacement_project_id(
         (PlatformSource::CurseForge, CF_FABRIC_KOTLIN_ID) => Some(CF_QKL_ID),
         _ => None,
     }
+}
+
+/// Computes canonical cross-platform project keys (covering hard-mapped core libraries,
+/// `McmodDictionary` unified `mcmod_id`, and normalized lowercase project slug) so batch
+/// resolution mixing Modrinth and CurseForge selections never installs duplicate shared libraries.
+pub(super) fn canonical_cross_platform_keys(
+    platform: PlatformSource,
+    project_id: &str,
+    slug: &str,
+    dict: &McmodDictionary,
+) -> Vec<String> {
+    let mut keys = Vec::with_capacity(3);
+    match (platform, project_id) {
+        (PlatformSource::Modrinth, MR_FABRIC_API_ID)
+        | (PlatformSource::CurseForge, CF_FABRIC_API_ID) => {
+            keys.push("core:fabric-api".to_string());
+        }
+        (PlatformSource::Modrinth, MR_QFAPI_ID) | (PlatformSource::CurseForge, CF_QFAPI_ID) => {
+            keys.push("core:qfapi".to_string());
+        }
+        (PlatformSource::Modrinth, MR_FABRIC_KOTLIN_ID)
+        | (PlatformSource::CurseForge, CF_FABRIC_KOTLIN_ID) => {
+            keys.push("core:fabric-language-kotlin".to_string());
+        }
+        (PlatformSource::Modrinth, MR_QKL_ID) | (PlatformSource::CurseForge, CF_QKL_ID) => {
+            keys.push("core:qkl".to_string());
+        }
+        _ => {}
+    }
+
+    let clean_slug = slug.trim().to_ascii_lowercase();
+    if !clean_slug.is_empty() {
+        if let Some(entry) = dict.enrich(false, platform, &clean_slug, None)
+            && entry.mcmod_id > 0
+        {
+            keys.push(format!("mcmod:{}", entry.mcmod_id));
+        }
+        keys.push(format!("slug:{clean_slug}"));
+    }
+    keys
 }
 
 #[derive(Debug, Clone)]
@@ -142,6 +185,7 @@ pub async fn resolve_resource_install_plan_with_clients(
         is_quilt,
         installed_index,
         visited: HashSet::new(),
+        visited_canonical: HashSet::new(),
         entries: Vec::new(),
         warnings: Vec::new(),
         resolve_deps: include_dependencies && kind == ResourceKind::Mod,
@@ -168,21 +212,22 @@ pub async fn resolve_resource_install_plan_with_clients(
     })
 }
 
-struct ResolveContext<'a> {
-    mr: &'a ModrinthClient<'a>,
-    cf: &'a CurseForgeClient<'a>,
-    mc_version: String,
-    loaders: Vec<String>,
-    is_quilt: bool,
-    installed_index: InstalledIndex,
-    visited: HashSet<(PlatformSource, String)>,
-    entries: Vec<ResolvedDownloadEntry>,
-    warnings: Vec<String>,
-    resolve_deps: bool,
+pub(super) struct ResolveContext<'a> {
+    pub(super) mr: &'a ModrinthClient<'a>,
+    pub(super) cf: &'a CurseForgeClient<'a>,
+    pub(super) mc_version: String,
+    pub(super) loaders: Vec<String>,
+    pub(super) is_quilt: bool,
+    pub(super) installed_index: InstalledIndex,
+    pub(super) visited: HashSet<(PlatformSource, String)>,
+    pub(super) visited_canonical: HashSet<String>,
+    pub(super) entries: Vec<ResolvedDownloadEntry>,
+    pub(super) warnings: Vec<String>,
+    pub(super) resolve_deps: bool,
 }
 
 impl<'a> ResolveContext<'a> {
-    fn visit_node<'b>(
+    pub(super) fn visit_node<'b>(
         &'b mut self,
         platform: PlatformSource,
         raw_project_id: String,
@@ -299,6 +344,24 @@ impl<'a> ResolveContext<'a> {
             };
 
             let dict = McmodDictionary::global();
+            let canon_keys =
+                canonical_cross_platform_keys(platform, &effective_project_id, &slug, dict);
+            if canon_keys
+                .iter()
+                .any(|k| self.visited_canonical.contains(k))
+            {
+                debug!(
+                    platform = ?platform,
+                    project_id = %effective_project_id,
+                    slug = %slug,
+                    "Skipped cross-platform duplicate dependency node"
+                );
+                return Ok(());
+            }
+            for k in canon_keys {
+                self.visited_canonical.insert(k);
+            }
+
             let zh_title = dict
                 .enrich(false, platform, &slug, None)
                 .and_then(|e| e.display_zh_title())
@@ -342,6 +405,7 @@ impl<'a> ResolveContext<'a> {
             });
 
             if self.resolve_deps && !already_installed {
+                let mut required_children: Vec<(String, Option<String>)> = Vec::new();
                 for dep in deps {
                     if dep.kind != PlatformDependencyKind::Required {
                         continue;
@@ -351,7 +415,7 @@ impl<'a> ResolveContext<'a> {
                         _ => {
                             if platform == PlatformSource::Modrinth
                                 && let Some(vid) = dep.version_id.as_deref()
-                                && let Ok(ver) = self.mr.get_version(vid).await
+                                && let Ok(ver) = get_mr_version_cached(self.mr, vid).await
                             {
                                 ver.project_id
                             } else {
@@ -359,7 +423,44 @@ impl<'a> ResolveContext<'a> {
                             }
                         }
                     };
-                    self.visit_node(platform, dep_pid, dep.version_id, false, depth + 1)
+                    required_children.push((dep_pid, dep.version_id));
+                }
+
+                // Parallel BFS layer prefetch: warm all unvisited children at this depth concurrently
+                // (`buffer_unordered(8)`) so the deterministic DFS traversal below resolves from RAM!
+                if required_children.len() >= 2 {
+                    let unvisited: Vec<(String, Option<String>)> = required_children
+                        .iter()
+                        .filter(|(pid, _)| !self.visited.contains(&(platform, pid.clone())))
+                        .cloned()
+                        .collect();
+                    if unvisited.len() >= 2 {
+                        let mr_ref = self.mr;
+                        let cf_ref = self.cf;
+                        let mc_ref = self.mc_version.as_str();
+                        let loaders_ref = self.loaders.as_slice();
+                        let is_quilt = self.is_quilt;
+                        stream::iter(unvisited)
+                            .for_each_concurrent(8, |(pid, vid)| async move {
+                                warm_node_into_cache(
+                                    mr_ref,
+                                    cf_ref,
+                                    platform,
+                                    &pid,
+                                    vid.as_deref(),
+                                    mc_ref,
+                                    loaders_ref,
+                                    is_quilt,
+                                    false,
+                                )
+                                .await;
+                            })
+                            .await;
+                    }
+                }
+
+                for (dep_pid, dep_vid) in required_children {
+                    self.visit_node(platform, dep_pid, dep_vid, false, depth + 1)
                         .await?;
                 }
             }
@@ -377,19 +478,26 @@ impl<'a> ResolveContext<'a> {
     ) -> AppResult<(String, String, Option<String>, PlatformVersionDto)> {
         match platform {
             PlatformSource::Modrinth => {
-                let proj = self.mr.get_project(project_id).await?;
-                let ver = if let Some(vid) = pinned_version_id {
+                let (proj, ver) = if let Some(vid) = pinned_version_id {
                     if is_root {
-                        let v = self.mr.get_version(vid).await?;
+                        let (proj, v) = tokio::try_join!(
+                            get_mr_project_cached(self.mr, project_id),
+                            get_mr_version_cached(self.mr, vid),
+                        )?;
                         if !v.project_id.is_empty() && v.project_id != proj.project_id {
                             return Err(AppError::Validation(format!(
                                 "Modrinth 版本 {vid} 不属于项目 {}（实际属于 {}）",
                                 proj.project_id, v.project_id
                             )));
                         }
-                        v
+                        (proj, v)
                     } else {
-                        let pinned_ok = match self.mr.get_version(vid).await {
+                        let (proj_res, ver_res) = tokio::join!(
+                            get_mr_project_cached(self.mr, project_id),
+                            get_mr_version_cached(self.mr, vid),
+                        );
+                        let proj = proj_res?;
+                        let pinned_ok = match ver_res {
                             Ok(v)
                                 if (v.project_id.is_empty() || v.project_id == proj.project_id)
                                     && (v.mc_versions.is_empty()
@@ -406,36 +514,43 @@ impl<'a> ResolveContext<'a> {
                             }
                             _ => None,
                         };
-                        if let Some(v) = pinned_ok {
+                        let ver = if let Some(v) = pinned_ok {
                             v
                         } else {
-                            let versions = self
-                                .mr
-                                .get_project_versions(
-                                    project_id,
-                                    Some(&self.mc_version),
-                                    &self.loaders,
-                                )
-                                .await?;
+                            let versions = get_mr_project_versions_cached(
+                                self.mr,
+                                project_id,
+                                Some(&self.mc_version),
+                                &self.loaders,
+                            )
+                            .await?;
                             pick_best_version(versions, &self.loaders).ok_or_else(|| {
                                 AppError::Validation(format!(
                                     "Modrinth 前置 {} 暂无匹配 MC {} ({:?}) 的版本",
                                     proj.title, self.mc_version, self.loaders
                                 ))
                             })?
-                        }
+                        };
+                        (proj, ver)
                     }
                 } else {
-                    let versions = self
-                        .mr
-                        .get_project_versions(project_id, Some(&self.mc_version), &self.loaders)
-                        .await?;
-                    pick_best_version(versions, &self.loaders).ok_or_else(|| {
+                    let (proj, versions) = tokio::try_join!(
+                        get_mr_project_cached(self.mr, project_id),
+                        get_mr_project_versions_cached(
+                            self.mr,
+                            project_id,
+                            Some(&self.mc_version),
+                            &self.loaders
+                        ),
+                    )?;
+                    let ver = pick_best_version(versions, &self.loaders).ok_or_else(|| {
+                        let role = if is_root { "项目" } else { "前置" };
                         AppError::Validation(format!(
-                            "Modrinth 前置 {} 暂无匹配 MC {} ({:?}) 的版本",
-                            proj.title, self.mc_version, self.loaders
+                            "Modrinth {role} {} 暂无匹配 MC {} 的版本",
+                            proj.title, self.mc_version
                         ))
-                    })?
+                    })?;
+                    (proj, ver)
                 };
                 Ok((proj.title, proj.slug, proj.website_url, ver))
             }
@@ -443,30 +558,32 @@ impl<'a> ResolveContext<'a> {
                 let numeric_id: u64 = project_id.parse().map_err(|_| {
                     AppError::Validation(format!("无效的 CurseForge 项目 ID: {project_id}"))
                 })?;
-                let detail = self.cf.get_mod(numeric_id).await?;
-                let ver = if let Some(vid) = pinned_version_id {
+                let (detail, ver) = if let Some(vid) = pinned_version_id {
                     let numeric_fid: u64 = vid.parse().map_err(|_| {
                         AppError::Validation(format!("无效的 CurseForge 文件 ID: {vid}"))
                     })?;
-                    let f = self.cf.get_file(numeric_id, numeric_fid).await?;
-                    if f.mod_id != 0 && f.mod_id != numeric_id {
-                        return Err(AppError::Validation(format!(
-                            "CurseForge 文件 #{numeric_fid} 不属于项目 #{numeric_id}（实际属于 #{}）",
-                            f.mod_id
-                        )));
-                    }
-                    cf_file_detail_to_version_dto(f)
+                    tokio::try_join!(
+                        get_cf_mod_cached(self.cf, numeric_id),
+                        get_cf_file_version_cached(self.cf, numeric_id, numeric_fid),
+                    )?
                 } else {
-                    let versions = self
-                        .cf
-                        .get_mod_files(numeric_id, Some(&self.mc_version), &self.loaders)
-                        .await?;
-                    pick_best_version(versions, &self.loaders).ok_or_else(|| {
+                    let (detail, versions) = tokio::try_join!(
+                        get_cf_mod_cached(self.cf, numeric_id),
+                        get_cf_mod_files_cached(
+                            self.cf,
+                            numeric_id,
+                            Some(&self.mc_version),
+                            &self.loaders
+                        ),
+                    )?;
+                    let ver = pick_best_version(versions, &self.loaders).ok_or_else(|| {
+                        let role = if is_root { "项目" } else { "前置" };
                         AppError::Validation(format!(
-                            "CurseForge 前置 {} 暂无匹配 MC {} ({:?}) 的版本",
-                            detail.name, self.mc_version, self.loaders
+                            "CurseForge {role} {} 暂无匹配 MC {} 的版本",
+                            detail.name, self.mc_version
                         ))
-                    })?
+                    })?;
+                    (detail, ver)
                 };
                 let download_page = ver.version_id.parse::<u64>().ok().map(|fid| {
                     build_curseforge_download_page_url(

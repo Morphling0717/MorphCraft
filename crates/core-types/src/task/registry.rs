@@ -96,6 +96,21 @@ impl TaskRegistry {
         self.tasks.get(task_id).map(|entry| entry.value().clone())
     }
 
+    /// Returns the number of currently active (non-terminal) tasks in `O(N)` lock-free shards.
+    pub fn active_running_count(&self) -> usize {
+        self.tasks
+            .iter()
+            .filter(|entry| !entry.value().status().is_terminal())
+            .count()
+    }
+
+    /// Fast boolean check for whether any background task is currently running/paused/canceling.
+    pub fn has_active_tasks(&self) -> bool {
+        self.tasks
+            .iter()
+            .any(|entry| !entry.value().status().is_terminal())
+    }
+
     pub fn pause(&self, task_id: &str) -> AppResult<bool> {
         let node = self.get(task_id).ok_or_else(|| AppError::TaskNotFound {
             task_id: task_id.to_string(),

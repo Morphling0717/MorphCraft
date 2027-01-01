@@ -84,15 +84,17 @@ pub fn generate_room_code() -> ParsedRoomCode {
 fn extract_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)U/\s*([0-9A-Z]{4})\s*[-_]\s*([0-9A-Z]{4})\s*[-_]\s*([0-9A-Z]{4})\s*[-_]\s*([0-9A-Z]{4})")
-            .expect("valid room code extraction regex")
+        Regex::new(
+            r"(?i)U/\s*([0-9A-Z]{4})\s*[-_]\s*([0-9A-Z]{4})\s*[-_]\s*([0-9A-Z]{4})\s*[-_]\s*([0-9A-Z]{4})(?-u:\b)",
+        )
+        .expect("valid room code extraction regex")
     })
 }
 
 fn compact_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)U/\s*([0-9A-Z]{16})").expect("valid compact room code regex")
+        Regex::new(r"(?i)U/\s*([0-9A-Z]{16})(?-u:\b)").expect("valid compact room code regex")
     })
 }
 
@@ -147,5 +149,26 @@ pub fn redact_room_code_for_log(canonical: &str) -> String {
         format!("{}-****-****-****", &canonical[0..6])
     } else {
         "<REDACTED_ROOM_CODE>".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trailing_ascii_word_boundary_rejects_long_url_segments_while_matching_cjk() {
+        assert!(
+            parse_room_code("https://cdn.example.com/u/YNZEU61D2206HXRGABCD1234").is_err(),
+            "20+ char URL path segments must not be truncated into false 16-char matches"
+        );
+        assert!(
+            parse_room_code("U/YNZE-U61D-2206-HXRG99").is_err(),
+            "overlong trailing alphanumeric characters must not truncate"
+        );
+        let cjk_hyphen = parse_room_code("房间码U/YNZE-U61D-2206-HXRG快来玩").expect("CJK hyphen");
+        let cjk_compact = parse_room_code("房间码U/YNZEU61D2206HXRG快来玩").expect("CJK compact");
+        assert_eq!(cjk_hyphen.canonical, "U/YNZE-U61D-2206-HXRG");
+        assert_eq!(cjk_compact.canonical, "U/YNZE-U61D-2206-HXRG");
     }
 }

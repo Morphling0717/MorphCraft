@@ -70,25 +70,26 @@ pub(crate) async fn build_component_dtos(
     state: &Arc<AppState>,
     rows: Vec<InstanceComponentRow>,
 ) -> Vec<InstanceComponentDto> {
+    build_component_dtos_opts(state, rows, false).await
+}
+
+pub(crate) async fn build_component_dtos_opts(
+    state: &Arc<AppState>,
+    rows: Vec<InstanceComponentRow>,
+    include_default_patch: bool,
+) -> Vec<InstanceComponentDto> {
+    if !include_default_patch {
+        return rows
+            .into_iter()
+            .map(|r| component_row_to_dto(r, None))
+            .collect();
+    }
     let paths = state.paths.clone();
     tokio::task::spawn_blocking(move || {
         rows.into_iter()
             .map(|r| {
-                let default_patch = if r.component_uid == UID_MINECRAFT {
-                    let vj_path = paths
-                        .store_dir
-                        .join("versions")
-                        .join(&r.version)
-                        .join(format!("{}.json", r.version));
-                    fs::read_to_string(&vj_path)
-                        .ok()
-                        .and_then(|raw| serde_json::from_str::<VersionJson>(&raw).ok())
-                        .map(|vj| synthesize_vanilla_components(&vj).0)
-                } else {
-                    load_cached_component_patch(&paths, &r.component_uid, &r.version)
-                        .ok()
-                        .flatten()
-                };
+                let default_patch =
+                    load_component_default_patch_sync(&paths, &r.component_uid, &r.version);
                 let default_json =
                     default_patch.and_then(|p| serde_json::to_string_pretty(&p).ok());
                 component_row_to_dto(r, default_json)
@@ -97,6 +98,28 @@ pub(crate) async fn build_component_dtos(
     })
     .await
     .unwrap_or_default()
+}
+
+fn load_component_default_patch_sync(
+    paths: &core_types::ResolvedAppPaths,
+    component_uid: &str,
+    version: &str,
+) -> Option<ComponentPatch> {
+    if component_uid == UID_MINECRAFT {
+        let vj_path = paths
+            .store_dir
+            .join("versions")
+            .join(version)
+            .join(format!("{version}.json"));
+        fs::read_to_string(&vj_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<VersionJson>(&raw).ok())
+            .map(|vj| synthesize_vanilla_components(&vj).0)
+    } else {
+        load_cached_component_patch(paths, component_uid, version)
+            .ok()
+            .flatten()
+    }
 }
 
 #[tauri::command]
@@ -110,6 +133,32 @@ pub async fn get_instance_components(
         .await
         .map_err(UiErrorPayload::from)?;
     Ok(build_component_dtos(state.inner(), rows).await)
+}
+
+#[tauri::command]
+pub async fn get_component_default_patch_cmd(
+    state: State<'_, Arc<AppState>>,
+    instance_id: String,
+    component_uid: String,
+) -> Result<Option<String>, UiErrorPayload> {
+    validate_component_uid(&component_uid).map_err(UiErrorPayload::from)?;
+    let rows = state
+        .db
+        .list_instance_components(&instance_id)
+        .await
+        .map_err(UiErrorPayload::from)?;
+    let Some(target) = rows.into_iter().find(|r| r.component_uid == component_uid) else {
+        return Ok(None);
+    };
+    let paths = state.paths.clone();
+    let uid = target.component_uid;
+    let ver = target.version;
+    tokio::task::spawn_blocking(move || {
+        load_component_default_patch_sync(&paths, &uid, &ver)
+            .and_then(|p| serde_json::to_string_pretty(&p).ok())
+    })
+    .await
+    .map_err(|e| UiErrorPayload::from(AppError::Internal(format!("读取组件默认补丁线程异常: {e}"))))
 }
 
 #[tauri::command]
@@ -141,11 +190,11 @@ async fn attach_or_update_component_inner(
         .scope_owner(Uuid::now_v7(), async {
             let lock = state
                 .instance_locks
-                .try_acquire(&req.instance_id, "修改实例组件栈")?;
+                .try_acquire(&req.instance_id, "修改组件")?;
             if state.processes.is_running(&req.instance_id) {
                 return Err(AppError::InstanceBusy {
                     instance_id: req.instance_id.clone(),
-                    reason: "游戏正在运行中，请先停止游戏再修改组件栈".to_string(),
+                    reason: "游戏正在运行中，请先停止游戏再修改组件".to_string(),
                 });
             }
 
@@ -223,13 +272,11 @@ async fn remove_instance_component_inner(
     let rows = state
         .instance_locks
         .scope_owner(Uuid::now_v7(), async {
-            let _lock = state
-                .instance_locks
-                .try_acquire(instance_id, "卸载实例组件")?;
+            let _lock = state.instance_locks.try_acquire(instance_id, "卸载组件")?;
             if state.processes.is_running(instance_id) {
                 return Err(AppError::InstanceBusy {
                     instance_id: instance_id.to_string(),
-                    reason: "游戏正在运行中，请先停止游戏再修改组件栈".to_string(),
+                    reason: "游戏正在运行中，请先停止游戏再修改组件".to_string(),
                 });
             }
             state
@@ -286,11 +333,11 @@ async fn update_component_custom_patch_inner(
         .scope_owner(Uuid::now_v7(), async {
             let _lock = state
                 .instance_locks
-                .try_acquire(instance_id, "保存自定义 L3 补丁")?;
+                .try_acquire(instance_id, "保存组件配置")?;
             if state.processes.is_running(instance_id) {
                 return Err(AppError::InstanceBusy {
                     instance_id: instance_id.to_string(),
-                    reason: "游戏正在运行中，请先停止游戏再修改组件栈".to_string(),
+                    reason: "游戏正在运行中，请先停止游戏再修改组件".to_string(),
                 });
             }
             state

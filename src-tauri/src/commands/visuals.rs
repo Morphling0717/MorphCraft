@@ -13,20 +13,33 @@ use crate::visual_assets::bootstrap::{
 };
 use crate::visual_assets::media_protocol::is_safe_single_segment;
 use crate::visual_assets::skin_avatar::{
-    resolve_active_or_default_skin, set_account_custom_local_skin,
+    clear_account_remote_skin_cache, preview_yggdrasil_profile_skin, resolve_skin_cached,
+    set_account_custom_local_skin, update_account_skin_appearance,
 };
 use crate::visual_assets::{
     AccountSkinAvatarDto, InstanceVisualMediaDto, McNativeTexturePackDto, WorldSavePreviewDto,
     load_or_extract_mc_textures,
 };
 
-fn is_supported_screenshot_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    (lower.ends_with(".png")
-        || lower.ends_with(".jpg")
-        || lower.ends_with(".jpeg")
-        || lower.ends_with(".webp"))
-        && is_safe_single_segment(name)
+fn hash_icon_keys_sig(keys: &[String]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for k in keys {
+        for b in k.bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h ^= 0xff;
+    }
+    h
+}
+
+fn dir_mtime_ms(path: &Path) -> u64 {
+    fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn scan_instance_disk_media(
@@ -35,36 +48,7 @@ fn scan_instance_disk_media(
     mod_icon_keys: Vec<String>,
     mod_count: u64,
 ) -> InstanceVisualMediaDto {
-    // 1. Scan `screenshots/` sorted newest-first
-    let shots_dir = game_dir.join("screenshots");
-    let mut shots: Vec<(u64, String)> = Vec::new();
-    if let Ok(entries) = fs::read_dir(&shots_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !path.is_file() || !is_supported_screenshot_name(&name) {
-                continue;
-            }
-            let mtime = entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
-            shots.push((mtime, name));
-        }
-    }
-    shots.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    let screenshot_count = shots.len() as u64;
-    let recent_screenshot_keys: Vec<String> = shots
-        .into_iter()
-        .take(3)
-        .map(|(_, file_name)| format!("screenshot/{instance_id}/{file_name}"))
-        .collect();
-    let hero_screenshot_key = recent_screenshot_keys.first().cloned();
-
-    // 2. Scan `saves/` world folders + `icon.png`
+    // Scan `saves/` world folders + `icon.png` (skips unused `screenshots/` traversal)
     let saves_dir = game_dir.join("saves");
     let mut worlds: Vec<(u64, String, bool)> = Vec::new();
     if let Ok(entries) = fs::read_dir(&saves_dir) {
@@ -105,9 +89,9 @@ fn scan_instance_disk_media(
 
     InstanceVisualMediaDto {
         instance_id: instance_id.to_string(),
-        hero_screenshot_key,
-        recent_screenshot_keys,
-        screenshot_count: SafeJsUint::new_saturating(screenshot_count),
+        hero_screenshot_key: None,
+        recent_screenshot_keys: Vec::new(),
+        screenshot_count: SafeJsUint::new_saturating(0),
         world_saves,
         world_count: SafeJsUint::new_saturating(world_count),
         mod_icon_keys,
@@ -156,9 +140,8 @@ pub async fn get_mc_native_textures_cmd(
     Ok((*pack).clone())
 }
 
-#[tauri::command]
-pub async fn list_instances_visual_media_cmd(
-    state: State<'_, Arc<AppState>>,
+pub(crate) async fn list_instances_visual_media_inner(
+    state: &Arc<AppState>,
 ) -> Result<Vec<InstanceVisualMediaDto>, UiErrorPayload> {
     let instances = state
         .db
@@ -189,9 +172,6 @@ pub async fn list_instances_visual_media_cmd(
             if let Some(sha1) = row.blob.icon_sha1
                 && sha1.len() == 40
                 && sha1.chars().all(|c| c.is_ascii_hexdigit())
-                && icons_root
-                    .join(format!("{}.png", sha1.to_ascii_lowercase()))
-                    .is_file()
             {
                 let key = format!("cas-icon/{}", sha1.to_ascii_lowercase());
                 if !mod_icon_keys.contains(&key) {
@@ -205,13 +185,62 @@ pub async fn list_instances_visual_media_cmd(
         jobs.push((inst.id, game_dir, mod_icon_keys, mod_count));
     }
 
+    let st_c = state.clone();
     tokio::task::spawn_blocking(move || {
         jobs.into_iter()
-            .map(|(id, dir, icons, count)| scan_instance_disk_media(&id, &dir, icons, count))
+            .map(|(id, dir, raw_icons, count)| {
+                let verified_icons: Vec<String> = raw_icons
+                    .into_iter()
+                    .filter(|k| {
+                        k.strip_prefix("cas-icon/")
+                            .is_some_and(|sha1| icons_root.join(format!("{sha1}.png")).is_file())
+                    })
+                    .collect();
+                let stamp = (
+                    dir_mtime_ms(&dir.join("saves")),
+                    count,
+                    hash_icon_keys_sig(&verified_icons),
+                );
+                if let Some(cached) = st_c.visuals.media_summaries.get(&id, stamp) {
+                    return cached;
+                }
+                let dto = scan_instance_disk_media(&id, &dir, verified_icons, count);
+                st_c.visuals.media_summaries.insert(id, stamp, dto.clone());
+                dto
+            })
             .collect()
     })
     .await
     .map_err(|e| UiErrorPayload::from(AppError::Internal(format!("扫描实例视觉媒体异常: {e}"))))
+}
+
+#[tauri::command]
+pub async fn list_instances_visual_media_cmd(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<InstanceVisualMediaDto>, UiErrorPayload> {
+    list_instances_visual_media_inner(state.inner()).await
+}
+
+pub(crate) async fn list_account_skin_avatars_inner(
+    state: &AppState,
+) -> Result<Vec<AccountSkinAvatarDto>, UiErrorPayload> {
+    let accounts = state
+        .db
+        .list_accounts()
+        .await
+        .map_err(UiErrorPayload::from)?;
+    let mut out = Vec::with_capacity(accounts.len());
+    for acc in &accounts {
+        out.push(resolve_skin_cached(Some(acc), &state.paths, &state.net, &state.visuals).await);
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn list_account_skin_avatars_cmd(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<AccountSkinAvatarDto>, UiErrorPayload> {
+    list_account_skin_avatars_inner(&state).await
 }
 
 #[tauri::command]
@@ -234,7 +263,7 @@ pub async fn get_account_skin_avatar_cmd(
             .or_else(|| accounts.first())
     };
 
-    Ok(resolve_active_or_default_skin(selected, &state.paths, &state.net).await)
+    Ok(resolve_skin_cached(selected, &state.paths, &state.net, &state.visuals).await)
 }
 
 #[tauri::command]
@@ -242,7 +271,7 @@ pub async fn set_account_local_skin_cmd(
     state: State<'_, Arc<AppState>>,
     account_id: String,
     source_png_path: Option<String>,
-    slim_arms: bool,
+    slim_arms: Option<bool>,
 ) -> Result<AccountSkinAvatarDto, UiErrorPayload> {
     let accounts = state
         .db
@@ -258,9 +287,98 @@ pub async fn set_account_local_skin_cmd(
 
     let src_buf = source_png_path.map(PathBuf::from);
     set_account_custom_local_skin(&account, &state.paths, src_buf.as_deref(), slim_arms)
+        .await
+        .map_err(UiErrorPayload::from)?;
+    state.visuals.skin_avatars.invalidate(&account.id);
+
+    Ok(resolve_skin_cached(Some(&account), &state.paths, &state.net, &state.visuals).await)
+}
+
+#[tauri::command]
+pub async fn update_account_local_skin_cmd(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    png_base64: Option<String>,
+    slim_arms: Option<bool>,
+    clear_custom: bool,
+) -> Result<AccountSkinAvatarDto, UiErrorPayload> {
+    let accounts = state
+        .db
+        .list_accounts()
+        .await
+        .map_err(UiErrorPayload::from)?;
+    let account = accounts
+        .into_iter()
+        .find(|a| a.id == account_id)
+        .ok_or_else(|| {
+            UiErrorPayload::from(AppError::Validation(format!("未找到账号: {account_id}")))
+        })?;
+
+    let acc_w = account.clone();
+    let paths_w = state.paths.clone();
+    tokio::task::spawn_blocking(move || {
+        update_account_skin_appearance(
+            &acc_w,
+            &paths_w,
+            png_base64.as_deref(),
+            slim_arms,
+            clear_custom,
+        )
+    })
+    .await
+    .map_err(|e| UiErrorPayload::from(AppError::Internal(format!("更新皮肤外观线程异常: {e}"))))?
+    .map_err(UiErrorPayload::from)?;
+
+    state.visuals.skin_avatars.invalidate(&account.id);
+    Ok(resolve_skin_cached(Some(&account), &state.paths, &state.net, &state.visuals).await)
+}
+
+#[tauri::command]
+pub async fn refresh_account_skin_cmd(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+) -> Result<AccountSkinAvatarDto, UiErrorPayload> {
+    let accounts = state
+        .db
+        .list_accounts()
+        .await
+        .map_err(UiErrorPayload::from)?;
+    let account = accounts
+        .into_iter()
+        .find(|a| a.id == account_id)
+        .ok_or_else(|| {
+            UiErrorPayload::from(AppError::Validation(format!("未找到账号: {account_id}")))
+        })?;
+
+    let acc_w = account.clone();
+    let paths_w = state.paths.clone();
+    tokio::task::spawn_blocking(move || clear_account_remote_skin_cache(&acc_w, &paths_w))
+        .await
+        .map_err(|e| {
+            UiErrorPayload::from(AppError::Internal(format!("清理皮肤缓存线程异常: {e}")))
+        })?
         .map_err(UiErrorPayload::from)?;
 
-    Ok(resolve_active_or_default_skin(Some(&account), &state.paths, &state.net).await)
+    state.visuals.skin_avatars.invalidate(&account.id);
+    Ok(resolve_skin_cached(Some(&account), &state.paths, &state.net, &state.visuals).await)
+}
+
+#[tauri::command]
+pub async fn preview_yggdrasil_profile_skin_cmd(
+    state: State<'_, Arc<AppState>>,
+    api_root: String,
+    profile_uuid: String,
+    profile_name: String,
+) -> Result<AccountSkinAvatarDto, UiErrorPayload> {
+    preview_yggdrasil_profile_skin(
+        &api_root,
+        &profile_uuid,
+        &profile_name,
+        &state.paths,
+        &state.net,
+    )
+    .await
+    .map_err(UiErrorPayload::from)
 }
 
 #[tauri::command]

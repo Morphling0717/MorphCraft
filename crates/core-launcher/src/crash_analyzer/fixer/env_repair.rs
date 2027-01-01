@@ -11,7 +11,7 @@ use core_types::{AppError, AppResult, ResolvedAppPaths, TaskKind, TaskRegistry};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::crash_analyzer::types::FixExecutionResultDto;
-use crate::natives::cleanup_stale_natives_dirs;
+use crate::natives::{FORCE_ASCII_NATIVES_MARKER, cleanup_stale_natives_dirs};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn exec_system_environment_repair(
@@ -38,10 +38,12 @@ pub(super) async fn exec_system_environment_repair(
     if re_extract_ascii_natives {
         let root_owned = instance_root.to_path_buf();
         let _ = tokio::task::spawn_blocking(move || {
+            let _ = std::fs::create_dir_all(&root_owned);
+            let _ = std::fs::write(root_owned.join(FORCE_ASCII_NATIVES_MARKER), b"1");
             cleanup_stale_natives_dirs(&root_owned, None);
         })
         .await;
-        details.push("已清理旧 Natives 缓存，下次启动将重新完整解压".to_string());
+        details.push("已启用纯英文路径 Natives 解压保护并清理旧缓存".to_string());
     }
     if verify_and_repair_libraries {
         let task = tasks.create_task(
@@ -120,8 +122,11 @@ pub(super) async fn exec_system_environment_repair(
     if open_system_clock_sync {
         #[cfg(target_os = "windows")]
         {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             let _ = std::process::Command::new("cmd")
                 .args(["/C", "start", "", "ms-settings:dateandtime"])
+                .creation_flags(CREATE_NO_WINDOW)
                 .spawn();
             details.push("已打开 Windows 日期与时间设置，请点击「立即同步」".to_string());
         }

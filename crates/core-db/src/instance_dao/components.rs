@@ -31,7 +31,7 @@ impl Database {
              ORDER BY priority_order ASC, component_uid ASC",
         )
         .bind(instance_id)
-        .fetch_all(self.pool())
+        .fetch_all(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 

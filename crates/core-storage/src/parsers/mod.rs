@@ -1,3 +1,4 @@
+pub mod icon_extractor;
 pub mod jvm_class;
 pub mod lenient_json;
 pub mod lenient_zip;

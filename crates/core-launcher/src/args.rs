@@ -191,7 +191,18 @@ pub fn build_launch_command(ctx: &LaunchArgContext<'_>) -> BuiltLaunchCommand {
     vars.insert("libraries_directory", lib_dir_str);
     vars.insert("primary_jar_name", ctx.client_jar_filename.to_string());
 
-    let mut jvm_args = generate_tuned_jvm_args_with_vendor(
+    let extra_tokens = ctx
+        .extra_jvm_args
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(split_args_quote_aware)
+        .unwrap_or_default();
+    let user_explicitly_selected_gc = extra_tokens.iter().any(|tok| {
+        let lower = tok.to_ascii_lowercase();
+        lower.starts_with("-xx:+use") && lower.ends_with("gc")
+    });
+
+    let tuned = generate_tuned_jvm_args_with_vendor(
         ctx.java.major_version,
         ctx.java.arch,
         ctx.max_memory_mb,
@@ -199,14 +210,43 @@ pub fn build_launch_command(ctx: &LaunchArgContext<'_>) -> BuiltLaunchCommand {
         ctx.gc_preset,
         ctx.java.vendor.as_deref(),
     );
+    let suppress_auto_g1 = user_explicitly_selected_gc
+        && (ctx.gc_preset.trim().is_empty() || ctx.gc_preset.eq_ignore_ascii_case("auto"));
+
+    let mut jvm_args = Vec::with_capacity(tuned.len() + 16);
+    let mut deferred_security_flags = Vec::new();
+    for flag in tuned {
+        let lower = flag.to_ascii_lowercase();
+        if suppress_auto_g1
+            && (lower == "-xx:+useg1gc"
+                || lower.starts_with("-xx:g1")
+                || lower.starts_with("-xx:maxgcpausemillis=")
+                || lower.starts_with("-xx:initiatingheapoccupancypercent="))
+        {
+            continue;
+        }
+        if lower.starts_with("-dlog4j") || lower.starts_with("-dcom.sun.jndi.") {
+            deferred_security_flags.push(flag);
+        } else {
+            jvm_args.push(flag);
+        }
+    }
+    if !extra_tokens.is_empty() {
+        jvm_args.extend(extra_tokens);
+    }
+    for flag in deferred_security_flags {
+        if !jvm_args.contains(&flag) {
+            jvm_args.push(flag);
+        }
+    }
     for arg in ctx.extra_component_jvm_args {
-        jvm_args.push(expand_placeholders(arg, &vars));
+        let expanded = expand_placeholders(arg, &vars);
+        if let Some(existing_idx) = jvm_args.iter().position(|x| x == &expanded) {
+            jvm_args.remove(existing_idx);
+        }
+        jvm_args.push(expanded);
     }
     jvm_args.extend(ctx.authlib_jvm_args.iter().cloned());
-
-    if let Some(extra) = ctx.extra_jvm_args.map(str::trim).filter(|s| !s.is_empty()) {
-        jvm_args.extend(split_args_quote_aware(extra));
-    }
 
     let has_modern_jvm_args = ctx
         .version_json
@@ -237,9 +277,6 @@ pub fn build_launch_command(ctx: &LaunchArgContext<'_>) -> BuiltLaunchCommand {
             jvm_args.push(classpath_joined);
         }
     } else {
-        #[cfg(target_os = "macos")]
-        jvm_args.push("-XstartOnFirstThread".to_string());
-
         jvm_args.push(format!(
             "-Djava.library.path={}",
             dunce::simplified(ctx.natives_dir).display()
@@ -251,6 +288,11 @@ pub fn build_launch_command(ctx: &LaunchArgContext<'_>) -> BuiltLaunchCommand {
         ));
         jvm_args.push("-cp".to_string());
         jvm_args.push(classpath_joined);
+    }
+
+    #[cfg(target_os = "macos")]
+    if !jvm_args.iter().any(|a| a == "-XstartOnFirstThread") {
+        jvm_args.insert(0, "-XstartOnFirstThread".to_string());
     }
 
     let mut raw_game_tokens = Vec::new();
@@ -524,5 +566,76 @@ mod tests {
         assert!(built.game_args.contains(&"--accessToken".to_string()));
         assert!(built.game_args.contains(&"--width".to_string()));
         assert!(built.game_args.contains(&"1280".to_string()));
+    }
+
+    #[test]
+    fn component_security_jvm_flags_win_last_flag_precedence_over_extra_jvm_args() {
+        use core_java::JavaArch;
+
+        let vj = VersionJson {
+            id: "1.12.2".to_string(),
+            inherits_from: None,
+            main_class: "net.minecraft.client.main.Main".to_string(),
+            assets: Some("1.12".to_string()),
+            asset_index: None,
+            downloads: None,
+            java_version: None,
+            libraries: Vec::new(),
+            minecraft_arguments: Some("--username ${auth_player_name}".to_string()),
+            arguments: None,
+            logging: None,
+            version_type: Some("release".to_string()),
+        };
+        let java = JavaRuntimeInfo {
+            executable_path: "java".to_string(),
+            javaw_path: "javaw".to_string(),
+            java_version: "1.8.0_412".to_string(),
+            major_version: 8,
+            arch: JavaArch::X86_64,
+            vendor: None,
+            is_managed: true,
+        };
+        let defenses = vec!["-Dlog4j2.formatMsgNoLookups=true".to_string()];
+
+        let built = build_launch_command(&LaunchArgContext {
+            version_json: &vj,
+            java: &java,
+            game_dir: Path::new("D:/mc"),
+            natives_dir: Path::new("D:/natives"),
+            assets_root: Path::new("D:/assets"),
+            virtual_assets_dir: None,
+            libraries_dir: Path::new("D:/libs"),
+            client_jar_filename: "1.12.2.jar",
+            classpath_jars: &[],
+            player_name: "Steve",
+            player_uuid: "00000000000000000000000000000000",
+            access_token: "tok123",
+            user_type: "legacy",
+            max_memory_mb: 2048,
+            total_ram_mb: 16384,
+            gc_preset: "g1gc",
+            extra_jvm_args: Some(
+                "-Dlog4j2.formatMsgNoLookups=false -XX:+UnlockExperimentalVMOptions",
+            ),
+            extra_component_jvm_args: &defenses,
+            authlib_jvm_args: &[],
+            token_argfile_cli: None,
+            target_override: None,
+        });
+
+        let user_pos = built
+            .jvm_args
+            .iter()
+            .position(|a| a == "-Dlog4j2.formatMsgNoLookups=false")
+            .expect("user flag present");
+        let defense_pos = built
+            .jvm_args
+            .iter()
+            .position(|a| a == "-Dlog4j2.formatMsgNoLookups=true")
+            .expect("defense flag present");
+        assert!(
+            defense_pos > user_pos,
+            "component security flags MUST come after user/modpack extra_jvm_args for JVM last-flag precedence"
+        );
     }
 }

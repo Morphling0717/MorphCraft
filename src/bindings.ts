@@ -6,10 +6,14 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
+	getBootSnapshotCmd: (options?: InvokeOptions) => __TAURI_INVOKE<BootSnapshotDto_Serialize>("get_boot_snapshot_cmd", undefined, options),
+	peekTier2PrewarmBundleCmd: (options?: InvokeOptions) => __TAURI_INVOKE<Tier2PrewarmBundleDto_Serialize | null>("peek_tier2_prewarm_bundle_cmd", undefined, options),
+	notifyIntroCompletedCmd: (options?: InvokeOptions) => __TAURI_INVOKE<null>("notify_intro_completed_cmd", undefined, options),
+	warmStationIntentCmd: (station: string, instanceId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("warm_station_intent_cmd", { station, instanceId }, options),
 	getSystemDiagnostics: (options?: InvokeOptions) => __TAURI_INVOKE<SystemDiagnosticsDto>("get_system_diagnostics", undefined, options),
 	setUiPreferences: (geekMode: boolean, reducedMotion: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_ui_preferences", { geekMode, reducedMotion }, options),
-	getUiThemePresetCmd: (options?: InvokeOptions) => __TAURI_INVOKE<string>("get_ui_theme_preset_cmd", undefined, options),
-	setUiThemePresetCmd: (preset: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("set_ui_theme_preset_cmd", { preset }, options),
+	setMirrorPreferenceCmd: (preference: MirrorPreference, options?: InvokeOptions) => __TAURI_INVOKE<MirrorPreference>("set_mirror_preference_cmd", { preference }, options),
+	openAppDirectoryCmd: (kind: string, javaExecutablePath: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("open_app_directory_cmd", { kind, javaExecutablePath }, options),
 	getNetworkPoolHealth: (options?: InvokeOptions) => __TAURI_INVOKE<PoolHealthSnapshot[]>("get_network_pool_health", undefined, options),
 	checkAppUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateCheckResultDto_Serialize>("check_app_update", undefined, options),
 	openExternalUrl: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_external_url", { url }, options),
@@ -23,7 +27,7 @@ export const commands = {
 	resumeTask: (taskId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("resume_task", { taskId }, options),
 	cancelTask: (taskId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_task", { taskId }, options),
 	dismissTask: (taskId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("dismiss_task", { taskId }, options),
-	scanLocalJavas: (options?: InvokeOptions) => __TAURI_INVOKE<JavaRuntimeInfo_Serialize[]>("scan_local_javas", undefined, options),
+	scanLocalJavas: (forceRescan: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<JavaRuntimeInfo_Serialize[]>("scan_local_javas", { forceRescan }, options),
 	provisionManagedJava: (requiredMajor: number, options?: InvokeOptions) => __TAURI_INVOKE<JavaRuntimeInfo_Serialize>("provision_managed_java", { requiredMajor }, options),
 	getSystemMemoryInfo: (options?: InvokeOptions) => __TAURI_INVOKE<SystemMemoryRecommendation>("get_system_memory_info", undefined, options),
 	listAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<AccountDto_Serialize[]>("list_accounts", undefined, options),
@@ -46,6 +50,7 @@ export const commands = {
 	deleteInstance: (instanceId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_instance", { instanceId }, options),
 	updateInstanceSettings: (instanceId: string, javaOverridePath: string | null, jvmMemoryMode: string, jvmMaxMb: number | null, extraJvmArgs: string | null, gpuPreference: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_instance_settings", { instanceId, javaOverridePath, jvmMemoryMode, jvmMaxMb, extraJvmArgs, gpuPreference }, options),
 	updateInstanceGeekSettingsCmd: (req: UpdateInstanceGeekSettingsReq_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<InstanceDto_Serialize>("update_instance_geek_settings_cmd", { req }, options),
+	saveInstanceAllSettingsCmd: (req: SaveInstanceAllSettingsReq_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<InstanceDto_Serialize>("save_instance_all_settings_cmd", { req }, options),
 	openInstanceFolder: (instanceId: string, subfolder: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("open_instance_folder", { instanceId, subfolder }, options),
 	createInstanceDesktopShortcutCmd: (req: CreateShortcutReq_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CreatedShortcutDto>("create_instance_desktop_shortcut_cmd", { req }, options),
 	installRecommendedImeModCmd: (instanceId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("install_recommended_ime_mod_cmd", { instanceId }, options),
@@ -57,13 +62,14 @@ export const commands = {
 	createModdedInstance: (req: CreateModdedInstanceReq_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<InstanceDto_Serialize>("create_modded_instance", { req }, options),
 	installLocalLoaderJar: (instanceId: string, jarPath: string, options?: InvokeOptions) => __TAURI_INVOKE<DetectedLocalLoaderDto_Serialize>("install_local_loader_jar", { instanceId, jarPath }, options),
 	getInstanceComponents: (instanceId: string, options?: InvokeOptions) => __TAURI_INVOKE<InstanceComponentDto_Serialize[]>("get_instance_components", { instanceId }, options),
+	getComponentDefaultPatchCmd: (instanceId: string, componentUid: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_component_default_patch_cmd", { instanceId, componentUid }, options),
 	attachOrUpdateComponent: (req: AttachComponentReq, options?: InvokeOptions) => __TAURI_INVOKE<InstanceComponentDto_Serialize[]>("attach_or_update_component", { req }, options),
 	removeInstanceComponent: (instanceId: string, componentUid: string, options?: InvokeOptions) => __TAURI_INVOKE<InstanceComponentDto_Serialize[]>("remove_instance_component", { instanceId, componentUid }, options),
 	updateComponentCustomPatch: (instanceId: string, componentUid: string, customPatchJson: string | null, options?: InvokeOptions) => __TAURI_INVOKE<InstanceComponentDto_Serialize[]>("update_component_custom_patch", { instanceId, componentUid, customPatchJson }, options),
 	switchInstanceLwjglVersionCmd: (instanceId: string, lwjglVersion: string | null, options?: InvokeOptions) => __TAURI_INVOKE<InstanceComponentDto_Serialize[]>("switch_instance_lwjgl_version_cmd", { instanceId, lwjglVersion }, options),
 	listInstanceContent: (instanceId: string, domain: ContentDomain | null, options?: InvokeOptions) => __TAURI_INVOKE<InstanceContentListDto_Serialize>("list_instance_content", { instanceId, domain }, options),
-	listInstanceSavesCmd: (instanceId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorldSaveSummaryDto[]>("list_instance_saves_cmd", { instanceId }, options),
-	syncInstanceContentCmd: (instanceId: string, options?: InvokeOptions) => __TAURI_INVOKE<InstanceSyncReport>("sync_instance_content_cmd", { instanceId }, options),
+	listInstanceSavesCmd: (instanceId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorldSaveSummaryDto_Serialize[]>("list_instance_saves_cmd", { instanceId }, options),
+	syncInstanceContentCmd: (instanceId: string, options?: InvokeOptions) => __TAURI_INVOKE<InstanceSyncReport_Serialize>("sync_instance_content_cmd", { instanceId }, options),
 	inspectDroppedPaths: (paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<DroppedPathInspection_Serialize[]>("inspect_dropped_paths", { paths }, options),
 	importLocalPathsToInstanceCmd: (instanceId: string, paths: string[], options?: InvokeOptions) => __TAURI_INVOKE<ImportPathsReport_Serialize>("import_local_paths_to_instance_cmd", { instanceId, paths }, options),
 	toggleInstanceContentItem: (instanceId: string, relativePath: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<MutationResultDto>("toggle_instance_content_item", { instanceId, relativePath, enabled }, options),
@@ -76,10 +82,15 @@ export const commands = {
 	deleteInstanceSnapshotCmd: (instanceId: string, snapshotId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_instance_snapshot_cmd", { instanceId, snapshotId }, options),
 	getCasStorageStatsCmd: (options?: InvokeOptions) => __TAURI_INVOKE<CasStorageStatsDto>("get_cas_storage_stats_cmd", undefined, options),
 	runCasGarbageCollectionCmd: (aggressive: boolean, options?: InvokeOptions) => __TAURI_INVOKE<CasGcReport>("run_cas_garbage_collection_cmd", { aggressive }, options),
+	backfillInstanceIconsCmd: (instanceId: string, forceRetry: boolean, options?: InvokeOptions) => __TAURI_INVOKE<IconBackfillReport>("backfill_instance_icons_cmd", { instanceId, forceRetry }, options),
+	peekCachedModplatformSearchCmd: (req: PlatformSearchReq_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CachedPlatformSearchDto_Serialize | null>("peek_cached_modplatform_search_cmd", { req }, options),
 	searchModplatformCmd: (req: PlatformSearchReq_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PlatformSearchResultDto_Serialize>("search_modplatform_cmd", { req }, options),
 	getPlatformProjectVersionsCmd: (platform: PlatformSource, projectId: string, mcVersion: string | null, loader: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PlatformVersionDto_Serialize[]>("get_platform_project_versions_cmd", { platform, projectId, mcVersion, loader }, options),
+	inspectProjectForInstanceCmd: (instanceId: string | null, platform: PlatformSource, kind: ResourceKind, projectId: string, mcVersion: string | null, loader: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ProjectInspectionDto_Serialize>("inspect_project_for_instance_cmd", { instanceId, platform, kind, projectId, mcVersion, loader }, options),
 	previewResourceInstallCmd: (instanceId: string, platform: PlatformSource, kind: ResourceKind, projectId: string, versionId: string, includeDependencies: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ResourceInstallPlanDto_Serialize>("preview_resource_install_cmd", { instanceId, platform, kind, projectId, versionId, includeDependencies }, options),
 	installPlatformResourceCmd: (req: InstallPlatformResourceReq_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<InstallPlatformResourceReportDto_Serialize>("install_platform_resource_cmd", { req }, options),
+	previewBatchResourceInstallCmd: (instanceId: string, kind: ResourceKind, items: BatchResourceSelectionItem_Deserialize[], includeDependencies: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ResourceInstallPlanDto_Serialize>("preview_batch_resource_install_cmd", { instanceId, kind, items, includeDependencies }, options),
+	installBatchPlatformResourcesCmd: (req: InstallBatchPlatformResourcesReq_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<InstallPlatformResourceReportDto_Serialize>("install_batch_platform_resources_cmd", { req }, options),
 	setInstanceFileLockCmd: (instanceId: string, relativePath: string, locked: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_instance_file_lock_cmd", { instanceId, relativePath, locked }, options),
 	inspectLocalModpackCmd: (archivePath: string, options?: InvokeOptions) => __TAURI_INVOKE<LocalModpackInspectionDto_Serialize>("inspect_local_modpack_cmd", { archivePath }, options),
 	installModpackAsInstanceCmd: (req: InstallModpackReq_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<InstallModpackResultDto_Serialize>("install_modpack_as_instance_cmd", { req }, options),
@@ -102,6 +113,7 @@ export const commands = {
 	executeCrashFixActionCmd: (instanceId: string, action: FixAction_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<FixExecutionResultDto_Serialize>("execute_crash_fix_action_cmd", { instanceId, action }, options),
 	listInstanceLogFilesCmd: (instanceId: string, options?: InvokeOptions) => __TAURI_INVOKE<HistoricalLogFileDto[]>("list_instance_log_files_cmd", { instanceId }, options),
 	readInstanceHistoricalLogCmd: (instanceId: string, relativePath: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("read_instance_historical_log_cmd", { instanceId, relativePath }, options),
+	tailInstanceLatestLogCmd: (instanceId: string, maxLines: number | null, options?: InvokeOptions) => __TAURI_INVOKE<GameLogLine[]>("tail_instance_latest_log_cmd", { instanceId, maxLines }, options),
 	previewRedactedLogCmd: (instanceId: string, relativePath: string | null, keepServerIps: boolean, options?: InvokeOptions) => __TAURI_INVOKE<RedactionPreviewDto>("preview_redacted_log_cmd", { instanceId, relativePath, keepServerIps }, options),
 	uploadRedactedLogMclogsCmd: (instanceId: string, relativePath: string | null, keepServerIps: boolean, options?: InvokeOptions) => __TAURI_INVOKE<MclogsUploadResultDto>("upload_redacted_log_mclogs_cmd", { instanceId, relativePath, keepServerIps }, options),
 	exportDiagnosticBundleCmd: (instanceId: string, options?: InvokeOptions) => __TAURI_INVOKE<DiagnosticExportDto>("export_diagnostic_bundle_cmd", { instanceId }, options),
@@ -121,12 +133,24 @@ export const commands = {
 	previewP2pEnvironmentSyncCmd: (targetInstanceId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<P2pSyncPreviewDto_Serialize>("preview_p2p_environment_sync_cmd", { targetInstanceId }, options),
 	executeP2pEnvironmentSyncCmd: (req: ExecuteP2pSyncReq_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<P2pSyncResultDto_Serialize>("execute_p2p_environment_sync_cmd", { req }, options),
 	launchInstanceIntoP2pRoomCmd: (instanceId: string, accountId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<RunningInstanceInfo>("launch_instance_into_p2p_room_cmd", { instanceId, accountId }, options),
+	/**
+	 * Privacy-preserving OS clipboard room-code detector:
+	 * - Returns `supported: true` on native OS backends so the WebView NEVER falls back to
+	 *   `navigator.clipboard.readText()` (which would read non-room-code text into JS memory);
+	 * - Uses Win32 `GetClipboardSequenceNumber()` to skip `OpenClipboard()` completely when unchanged;
+	 * - Emits ONLY a validated canonical `U/NNNN-NNNN-SSSS-SSSS` Base34 mod-7 room code or `None`.
+	 */
+	sniffClipboardP2pRoomCodeCmd: (options?: InvokeOptions) => __TAURI_INVOKE<ClipboardSniffDto_Serialize>("sniff_clipboard_p2p_room_code_cmd", undefined, options),
 	getVisualBootstrapStatusCmd: (options?: InvokeOptions) => __TAURI_INVOKE<VisualBootstrapStatusDto_Serialize>("get_visual_bootstrap_status_cmd", undefined, options),
 	runVisualBootstrapCmd: (options?: InvokeOptions) => __TAURI_INVOKE<VisualBootstrapStatusDto_Serialize>("run_visual_bootstrap_cmd", undefined, options),
 	getMcNativeTexturesCmd: (instanceId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<McNativeTexturePackDto>("get_mc_native_textures_cmd", { instanceId }, options),
 	listInstancesVisualMediaCmd: (options?: InvokeOptions) => __TAURI_INVOKE<InstanceVisualMediaDto_Serialize[]>("list_instances_visual_media_cmd", undefined, options),
 	getAccountSkinAvatarCmd: (accountId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AccountSkinAvatarDto_Serialize>("get_account_skin_avatar_cmd", { accountId }, options),
-	setAccountLocalSkinCmd: (accountId: string, sourcePngPath: string | null, slimArms: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AccountSkinAvatarDto_Serialize>("set_account_local_skin_cmd", { accountId, sourcePngPath, slimArms }, options),
+	listAccountSkinAvatarsCmd: (options?: InvokeOptions) => __TAURI_INVOKE<AccountSkinAvatarDto_Serialize[]>("list_account_skin_avatars_cmd", undefined, options),
+	setAccountLocalSkinCmd: (accountId: string, sourcePngPath: string | null, slimArms: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<AccountSkinAvatarDto_Serialize>("set_account_local_skin_cmd", { accountId, sourcePngPath, slimArms }, options),
+	updateAccountLocalSkinCmd: (accountId: string, pngBase64: string | null, slimArms: boolean | null, clearCustom: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AccountSkinAvatarDto_Serialize>("update_account_local_skin_cmd", { accountId, pngBase64, slimArms, clearCustom }, options),
+	refreshAccountSkinCmd: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<AccountSkinAvatarDto_Serialize>("refresh_account_skin_cmd", { accountId }, options),
+	previewYggdrasilProfileSkinCmd: (apiRoot: string, profileUuid: string, profileName: string, options?: InvokeOptions) => __TAURI_INVOKE<AccountSkinAvatarDto_Serialize>("preview_yggdrasil_profile_skin_cmd", { apiRoot, profileUuid, profileName }, options),
 };
 
 /** Built-in Tauri events */
@@ -198,6 +222,7 @@ export type AccountSkinAvatarDto_Deserialize = {
 	skinDataUrl: string,
 	capeDataUrl?: string | null,
 	slimArms: boolean,
+	hasCustomSkin: boolean,
 	isFallback: boolean,
 };
 
@@ -207,6 +232,7 @@ export type AccountSkinAvatarDto_Serialize = {
 	skinDataUrl: string,
 	capeDataUrl: string | null,
 	slimArms: boolean,
+	hasCustomSkin: boolean,
 	isFallback: boolean,
 };
 
@@ -226,6 +252,22 @@ export type AttachComponentReq = {
 	instanceId: string,
 	loader: LoaderKind,
 	version: string,
+};
+
+export type BatchResourceSelectionItem = BatchResourceSelectionItem_Serialize | BatchResourceSelectionItem_Deserialize;
+
+export type BatchResourceSelectionItem_Deserialize = {
+	platform: PlatformSource,
+	projectId: string,
+	titleHint?: string | null,
+	versionId?: string | null,
+};
+
+export type BatchResourceSelectionItem_Serialize = {
+	platform: PlatformSource,
+	projectId: string,
+	titleHint: string | null,
+	versionId: string | null,
 };
 
 export type BlockedDownloadSessionDto = BlockedDownloadSessionDto_Serialize | BlockedDownloadSessionDto_Deserialize;
@@ -282,6 +324,46 @@ export type BlockedModItemDto_Serialize = {
 	statusMessage: string,
 };
 
+export type BootSnapshotDto = BootSnapshotDto_Serialize | BootSnapshotDto_Deserialize;
+
+export type BootSnapshotDto_Deserialize = {
+	diagnostics: SystemDiagnosticsDto,
+	instances: InstanceDto_Deserialize[],
+	accounts: AccountDto_Deserialize[],
+	yggdrasilServers: YggdrasilServerDto[],
+	inputGuardGlobal: InputGuardStatusDto_Deserialize,
+	visualBootstrap: VisualBootstrapStatusDto_Deserialize,
+	activeInstanceId?: string | null,
+	activeTextures: McNativeTexturePackDto,
+	activeSkinAvatar: AccountSkinAvatarDto_Deserialize,
+	systemMemory: SystemMemoryRecommendation,
+};
+
+export type BootSnapshotDto_Serialize = {
+	diagnostics: SystemDiagnosticsDto,
+	instances: InstanceDto_Serialize[],
+	accounts: AccountDto_Serialize[],
+	yggdrasilServers: YggdrasilServerDto[],
+	inputGuardGlobal: InputGuardStatusDto_Serialize,
+	visualBootstrap: VisualBootstrapStatusDto_Serialize,
+	activeInstanceId: string | null,
+	activeTextures: McNativeTexturePackDto,
+	activeSkinAvatar: AccountSkinAvatarDto_Serialize,
+	systemMemory: SystemMemoryRecommendation,
+};
+
+export type CachedPlatformSearchDto = CachedPlatformSearchDto_Serialize | CachedPlatformSearchDto_Deserialize;
+
+export type CachedPlatformSearchDto_Deserialize = {
+	result: PlatformSearchResultDto_Deserialize,
+	ageMs: SafeJsUint,
+};
+
+export type CachedPlatformSearchDto_Serialize = {
+	result: PlatformSearchResultDto_Serialize,
+	ageMs: SafeJsUint,
+};
+
 export type CasGcReport = {
 	inspectedCandidates: number,
 	deletedBlobs: number,
@@ -299,6 +381,18 @@ export type CasStorageStatsDto = {
 	savedBytes: SafeJsUint,
 	unreferencedBlobsCount: number,
 	unreferencedBytes: SafeJsUint,
+};
+
+export type ClipboardSniffDto = ClipboardSniffDto_Serialize | ClipboardSniffDto_Deserialize;
+
+export type ClipboardSniffDto_Deserialize = {
+	supported: boolean,
+	roomCode?: string | null,
+};
+
+export type ClipboardSniffDto_Serialize = {
+	supported: boolean,
+	roomCode: string | null,
 };
 
 export type ContentDomain = "mods" | "resourcePacks" | "shaderPacks";
@@ -765,6 +859,13 @@ export type HistoricalLogFileDto = {
 	modifiedAtMs: SafeJsUint,
 };
 
+export type IconBackfillReport = {
+	localExtracted: number,
+	remoteFetched: number,
+	markedNoIcon: number,
+	remainingMissing: number,
+};
+
 export type ImportPathsReport = ImportPathsReport_Serialize | ImportPathsReport_Deserialize;
 
 export type ImportPathsReport_Deserialize = {
@@ -823,6 +924,22 @@ export type InputGuardStatusDto_Serialize = {
 	fiveShiftStickyKeysEnabled: boolean,
 	instanceHasIngameImeMod: boolean,
 	detectedImeModName: string | null,
+};
+
+export type InstallBatchPlatformResourcesReq = InstallBatchPlatformResourcesReq_Serialize | InstallBatchPlatformResourcesReq_Deserialize;
+
+export type InstallBatchPlatformResourcesReq_Deserialize = {
+	instanceId: string,
+	kind: ResourceKind,
+	items: BatchResourceSelectionItem_Deserialize[],
+	includeDependencies: boolean,
+};
+
+export type InstallBatchPlatformResourcesReq_Serialize = {
+	instanceId: string,
+	kind: ResourceKind,
+	items: BatchResourceSelectionItem_Serialize[],
+	includeDependencies: boolean,
 };
 
 export type InstallModpackReq = InstallModpackReq_Serialize | InstallModpackReq_Deserialize;
@@ -968,6 +1085,7 @@ export type InstanceContentItemDto_Deserialize = {
 	providedModIds: string[],
 	mixinConfigs: string[],
 	maxClassMajor?: number | null,
+	iconMediaKey?: string | null,
 	iconDataUri?: string | null,
 	updatedAtMs: SafeJsUint,
 };
@@ -991,6 +1109,7 @@ export type InstanceContentItemDto_Serialize = {
 	providedModIds: string[],
 	mixinConfigs: string[],
 	maxClassMajor: number | null,
+	iconMediaKey: string | null,
 	iconDataUri: string | null,
 	updatedAtMs: SafeJsUint,
 };
@@ -1144,11 +1263,25 @@ export type InstanceSnapshotDto = {
 	hasConfigArchive: boolean,
 };
 
-export type InstanceSyncReport = {
+export type InstanceSyncReport = InstanceSyncReport_Serialize | InstanceSyncReport_Deserialize;
+
+export type InstanceSyncReport_Deserialize = {
 	scannedFiles: number,
 	cacheHits: number,
 	newlyIngested: number,
 	removedRecords: number,
+	updatedRecords?: number,
+	skippedErrors: number,
+	hardlinkedCount: number,
+	copiedCount: number,
+};
+
+export type InstanceSyncReport_Serialize = {
+	scannedFiles: number,
+	cacheHits: number,
+	newlyIngested: number,
+	removedRecords: number,
+	updatedRecords: number,
 	skippedErrors: number,
 	hardlinkedCount: number,
 	copiedCount: number,
@@ -1295,6 +1428,7 @@ export type McBlockTextureDto = {
 export type McNativeTexturePackDto = {
 	sourceLabel: string,
 	blocks: McBlockTextureDto[],
+	fallbackItems: McBlockTextureDto[],
 };
 
 export type MclogsUploadResultDto = {
@@ -1338,6 +1472,8 @@ export type MinecraftVersionSummary_Serialize = {
 	url: string,
 	sha1: string | null,
 };
+
+export type MirrorPreference = "smartDomestic" | "officialFirst" | "officialOnly";
 
 export type MissingModRequirement = MissingModRequirement_Serialize | MissingModRequirement_Deserialize;
 
@@ -1756,6 +1892,7 @@ export type PlatformProjectSummaryDto_Deserialize = {
 	summary: string,
 	zhSummary?: string | null,
 	iconUrl?: string | null,
+	cachedIconMediaKey?: string | null,
 	downloads: SafeJsUint,
 	categories: string[],
 	loaders: string[],
@@ -1777,6 +1914,7 @@ export type PlatformProjectSummaryDto_Serialize = {
 	summary: string,
 	zhSummary: string | null,
 	iconUrl: string | null,
+	cachedIconMediaKey: string | null,
 	downloads: SafeJsUint,
 	categories: string[],
 	loaders: string[],
@@ -1888,6 +2026,20 @@ export type PreviewModpackUpdateReq_Serialize = {
 	instanceId: string,
 	source: InstallModpackSource,
 	selectedOptionalPaths: string[] | null,
+};
+
+export type ProjectInspectionDto = ProjectInspectionDto_Serialize | ProjectInspectionDto_Deserialize;
+
+export type ProjectInspectionDto_Deserialize = {
+	versions: PlatformVersionDto_Deserialize[],
+	recommendedVersionId?: string | null,
+	defaultInstallPlan?: ResourceInstallPlanDto_Deserialize | null,
+};
+
+export type ProjectInspectionDto_Serialize = {
+	versions: PlatformVersionDto_Serialize[],
+	recommendedVersionId: string | null,
+	defaultInstallPlan: ResourceInstallPlanDto_Serialize | null,
 };
 
 export type RedactionPreviewDto = {
@@ -2012,6 +2164,42 @@ export type SafetySeverity =
 /**  High-risk warning: user may proceed, but migrating `custom_data_dir` is strongly recommended. */
 "warning";
 
+export type SaveInstanceAllSettingsReq = SaveInstanceAllSettingsReq_Serialize | SaveInstanceAllSettingsReq_Deserialize;
+
+export type SaveInstanceAllSettingsReq_Deserialize = {
+	instanceId: string,
+	javaOverridePath?: string | null,
+	jvmMemoryMode: string,
+	jvmMaxMb?: number | null,
+	extraJvmArgs?: string | null,
+	gpuPreference: string,
+	boundAccountId?: string | null,
+	imeGuardPolicy: string,
+	jvmGcPreset: string,
+	preLoadHook?: string | null,
+	preLaunchHook?: string | null,
+	wrapperCommand?: string | null,
+	postExitHook?: string | null,
+	postExitPolicy: string,
+};
+
+export type SaveInstanceAllSettingsReq_Serialize = {
+	instanceId: string,
+	javaOverridePath: string | null,
+	jvmMemoryMode: string,
+	jvmMaxMb: number | null,
+	extraJvmArgs: string | null,
+	gpuPreference: string,
+	boundAccountId: string | null,
+	imeGuardPolicy: string,
+	jvmGcPreset: string,
+	preLoadHook: string | null,
+	preLaunchHook: string | null,
+	wrapperCommand: string | null,
+	postExitHook: string | null,
+	postExitPolicy: string,
+};
+
 export type SearchSortOrder = "relevance" | "downloads" | "updated" | "newest";
 
 /**  Snapshot of a single child subtask inside a parent task tree. */
@@ -2057,6 +2245,7 @@ export type SystemDiagnosticsDto = {
 	credentialStatus: CredentialStatusSummary,
 	geekMode: boolean,
 	reducedMotion: boolean,
+	mirrorPreference: MirrorPreference,
 };
 
 export type SystemMemoryRecommendation = {
@@ -2122,6 +2311,36 @@ export type TaskSnapshot_Serialize = {
 };
 
 export type TaskStatus = "running" | "paused" | "canceling" | "completed" | "failed" | "canceled";
+
+export type Tier2PrewarmBundleDto = Tier2PrewarmBundleDto_Serialize | Tier2PrewarmBundleDto_Deserialize;
+
+export type Tier2PrewarmBundleDto_Deserialize = {
+	javaRuntimes: JavaRuntimeInfo_Deserialize[],
+	systemMemory: SystemMemoryRecommendation,
+	casStats?: CasStorageStatsDto | null,
+	skinAvatars: AccountSkinAvatarDto_Deserialize[],
+	visualMedia: InstanceVisualMediaDto_Deserialize[],
+	activeInstanceId?: string | null,
+	activeContent?: InstanceContentListDto_Deserialize | null,
+	activeSaves?: WorldSaveSummaryDto_Deserialize[] | null,
+	activeSnapshots?: InstanceSnapshotDto[] | null,
+	activeComponents?: InstanceComponentDto_Deserialize[] | null,
+	activeInputGuard?: InputGuardStatusDto_Deserialize | null,
+};
+
+export type Tier2PrewarmBundleDto_Serialize = {
+	javaRuntimes: JavaRuntimeInfo_Serialize[],
+	systemMemory: SystemMemoryRecommendation,
+	casStats: CasStorageStatsDto | null,
+	skinAvatars: AccountSkinAvatarDto_Serialize[],
+	visualMedia: InstanceVisualMediaDto_Serialize[],
+	activeInstanceId: string | null,
+	activeContent: InstanceContentListDto_Serialize | null,
+	activeSaves: WorldSaveSummaryDto_Serialize[] | null,
+	activeSnapshots: InstanceSnapshotDto[] | null,
+	activeComponents: InstanceComponentDto_Serialize[] | null,
+	activeInputGuard: InputGuardStatusDto_Serialize | null,
+};
 
 /**  Structured, user-facing error payload serialized across Tauri IPC. */
 export type UiErrorPayload = UiErrorPayload_Serialize | UiErrorPayload_Deserialize;
@@ -2239,10 +2458,30 @@ export type WorldSavePreviewDto_Serialize = {
 	iconMediaKey: string | null,
 };
 
-export type WorldSaveSummaryDto = {
+export type WorldSaveSummaryDto = WorldSaveSummaryDto_Serialize | WorldSaveSummaryDto_Deserialize;
+
+export type WorldSaveSummaryDto_Deserialize = {
 	folderName: string,
+	displayName: string,
 	path: string,
 	hasLevelDat: boolean,
+	iconMediaKey?: string | null,
+	gameMode?: string | null,
+	mcVersionName?: string | null,
+	hardcore: boolean,
+	modifiedAtMs: SafeJsUint,
+	sizeBytes: SafeJsUint,
+};
+
+export type WorldSaveSummaryDto_Serialize = {
+	folderName: string,
+	displayName: string,
+	path: string,
+	hasLevelDat: boolean,
+	iconMediaKey: string | null,
+	gameMode: string | null,
+	mcVersionName: string | null,
+	hardcore: boolean,
 	modifiedAtMs: SafeJsUint,
 	sizeBytes: SafeJsUint,
 };

@@ -1,10 +1,12 @@
+use std::path::Path;
 use std::sync::Arc;
 
+use core_java::scan_java_runtimes;
 use core_launcher::{
     InputGuardStatusDto, get_input_guard_status, quote_windows_argv,
     set_five_shift_sticky_keys_hotkey,
 };
-use core_net::{PoolHealthSnapshot, is_safe_public_https_url};
+use core_net::{MirrorPreference, PoolHealthSnapshot, is_safe_public_https_url};
 use core_types::{
     AppError, CredentialStatusSummary, EnvironmentSafetyReport, LaunchStorageMode, UiErrorPayload,
     atomic_write_json,
@@ -13,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
 
+use crate::commands::instances::open_directory_in_shell;
 use crate::state::{AppState, PendingCliActionDto};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -33,6 +36,7 @@ pub struct SystemDiagnosticsDto {
     pub credential_status: CredentialStatusSummary,
     pub geek_mode: bool,
     pub reduced_motion: bool,
+    pub mirror_preference: MirrorPreference,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -45,21 +49,15 @@ pub struct UpdateCheckResultDto {
     pub notes: String,
 }
 
-#[tauri::command]
-pub async fn get_system_diagnostics(
-    state: State<'_, Arc<AppState>>,
+pub(crate) async fn get_system_diagnostics_inner(
+    state: &AppState,
 ) -> Result<SystemDiagnosticsDto, UiErrorPayload> {
-    let health = state
-        .db
-        .health_check()
-        .await
-        .map_err(UiErrorPayload::from)?;
-    let geek_mode = state
-        .db
-        .get_setting::<bool>("ui.geek_mode")
-        .await
-        .map_err(UiErrorPayload::from)?
-        .unwrap_or(false);
+    let (health_res, geek_res) = tokio::join!(
+        state.db.health_check(),
+        state.db.get_setting::<bool>("ui.geek_mode"),
+    );
+    let health = health_res.map_err(UiErrorPayload::from)?;
+    let geek_mode = geek_res.map_err(UiErrorPayload::from)?.unwrap_or(false);
 
     let credential_status = state.secrets.read().status_summary();
 
@@ -79,7 +77,15 @@ pub async fn get_system_diagnostics(
         credential_status,
         geek_mode,
         reduced_motion: state.bootstrap_config.read().ui_performance.reduced_motion,
+        mirror_preference: state.net.mirror_preference(),
     })
+}
+
+#[tauri::command]
+pub async fn get_system_diagnostics(
+    state: State<'_, Arc<AppState>>,
+) -> Result<SystemDiagnosticsDto, UiErrorPayload> {
+    get_system_diagnostics_inner(&state).await
 }
 
 #[tauri::command]
@@ -99,40 +105,86 @@ pub async fn set_ui_preferences(
         guard.ui_performance.reduced_motion = reduced_motion;
         guard.clone()
     };
-    atomic_write_json(&state.paths.bootstrap_file, &cfg).map_err(UiErrorPayload::from)?;
+    let bootstrap_file = state.paths.bootstrap_file.clone();
+    tokio::task::spawn_blocking(move || atomic_write_json(&bootstrap_file, &cfg))
+        .await
+        .map_err(|e| {
+            UiErrorPayload::from(AppError::Internal(format!("写入界面偏好线程异常: {e}")))
+        })?
+        .map_err(UiErrorPayload::from)?;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn get_ui_theme_preset_cmd(
+pub async fn set_mirror_preference_cmd(
     state: State<'_, Arc<AppState>>,
-) -> Result<String, UiErrorPayload> {
-    let preset = state
+    preference: MirrorPreference,
+) -> Result<MirrorPreference, UiErrorPayload> {
+    state
         .db
-        .get_setting::<String>("ui.theme_preset")
+        .set_setting("net.mirror_preference", &preference)
         .await
-        .map_err(UiErrorPayload::from)?
-        .unwrap_or_else(|| "emerald".to_string());
-    Ok(preset)
+        .map_err(UiErrorPayload::from)?;
+    state.net.set_mirror_preference(preference);
+    Ok(preference)
 }
 
 #[tauri::command]
-pub async fn set_ui_theme_preset_cmd(
+pub async fn open_app_directory_cmd(
     state: State<'_, Arc<AppState>>,
-    preset: String,
+    kind: String,
+    java_executable_path: Option<String>,
 ) -> Result<String, UiErrorPayload> {
-    let clean = preset.trim().to_ascii_lowercase();
-    if !matches!(clean.as_str(), "emerald" | "cyan" | "amber" | "violet") {
-        return Err(UiErrorPayload::from(AppError::Validation(format!(
-            "不支持的主题强调色预设: {preset}"
-        ))));
-    }
-    state
-        .db
-        .set_setting("ui.theme_preset", &clean)
+    let target_dir = match kind.trim() {
+        "data" => state.paths.canonical_data_dir.clone(),
+        "logs" => state.paths.logs_dir.clone(),
+        "java" => {
+            let wanted = java_executable_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    UiErrorPayload::from(AppError::Validation(
+                        "缺少 Java 可执行文件路径".to_string(),
+                    ))
+                })?;
+            let runtimes_dir = state.paths.store_dir.join("runtimes");
+            let javas = scan_java_runtimes(&state.db, &runtimes_dir)
+                .await
+                .map_err(UiErrorPayload::from)?;
+            let matched = javas
+                .into_iter()
+                .find(|rt| {
+                    if cfg!(windows) {
+                        rt.executable_path.eq_ignore_ascii_case(wanted)
+                    } else {
+                        rt.executable_path == wanted
+                    }
+                })
+                .ok_or_else(|| {
+                    UiErrorPayload::from(AppError::Validation(
+                        "安全拦截：该路径不在已识别的本地 Java 列表中".to_string(),
+                    ))
+                })?;
+            let exe_path = Path::new(&matched.executable_path);
+            exe_path
+                .parent()
+                .ok_or_else(|| {
+                    UiErrorPayload::from(AppError::Validation("无效的 Java 目录路径".to_string()))
+                })?
+                .to_path_buf()
+        }
+        other => {
+            return Err(UiErrorPayload::from(AppError::Validation(format!(
+                "安全拦截：不允许打开未知类型目录 “{other}”"
+            ))));
+        }
+    };
+
+    tokio::task::spawn_blocking(move || open_directory_in_shell(&target_dir))
         .await
-        .map_err(UiErrorPayload::from)?;
-    Ok(clean)
+        .map_err(|e| UiErrorPayload::from(AppError::Internal(format!("打开目录线程异常: {e}"))))?
+        .map_err(UiErrorPayload::from)
 }
 
 #[tauri::command]
@@ -143,25 +195,75 @@ pub async fn get_network_pool_health(
 }
 
 #[tauri::command]
-pub async fn check_app_update() -> Result<UpdateCheckResultDto, UiErrorPayload> {
+pub async fn check_app_update(
+    app: tauri::AppHandle,
+) -> Result<UpdateCheckResultDto, UiErrorPayload> {
+    use tauri_plugin_updater::UpdaterExt;
+
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
     let pubkey = option_env!("MORPHCRAFT_UPDATER_PUBKEY").unwrap_or("");
-    let endpoint = option_env!("MORPHCRAFT_UPDATER_ENDPOINT").unwrap_or("");
-    if pubkey.is_empty() || endpoint.is_empty() {
-        return Ok(UpdateCheckResultDto {
-            current_version: env!("CARGO_PKG_VERSION").to_string(),
+    let endpoint_opt = option_env!("MORPHCRAFT_UPDATER_ENDPOINT")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut builder = app.updater_builder();
+    if let Some(ep) = endpoint_opt {
+        let parsed = url::Url::parse(ep).map_err(|e| {
+            UiErrorPayload::from(AppError::Validation(format!("更新源地址格式无效: {e}")))
+        })?;
+        builder = builder.endpoints(vec![parsed]).map_err(|e| {
+            UiErrorPayload::from(AppError::Internal(format!("配置更新源失败: {e}")))
+        })?;
+    }
+
+    let updater = match builder.build() {
+        Ok(u) => u,
+        Err(_) if pubkey.is_empty() || endpoint_opt.is_none() => {
+            return Ok(UpdateCheckResultDto {
+                current_version,
+                configured: false,
+                update_available: false,
+                latest_version: None,
+                notes: "当前为本地构建版本，未配置自动更新源。".to_string(),
+            });
+        }
+        Err(e) => {
+            return Err(UiErrorPayload::from(AppError::Internal(format!(
+                "初始化更新检查器失败: {e}"
+            ))));
+        }
+    };
+
+    match updater.check().await {
+        Ok(Some(update)) => Ok(UpdateCheckResultDto {
+            current_version,
+            configured: true,
+            update_available: true,
+            latest_version: Some(update.version.clone()),
+            notes: update
+                .body
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("发现新版本 v{}，可前往发布页更新。", update.version)),
+        }),
+        Ok(None) => Ok(UpdateCheckResultDto {
+            current_version: current_version.clone(),
+            configured: true,
+            update_available: false,
+            latest_version: Some(current_version),
+            notes: "当前已是最新版本。".to_string(),
+        }),
+        Err(_) if pubkey.is_empty() || endpoint_opt.is_none() => Ok(UpdateCheckResultDto {
+            current_version,
             configured: false,
             update_available: false,
             latest_version: None,
             notes: "当前为本地构建版本，未配置自动更新源。".to_string(),
-        });
+        }),
+        Err(e) => Err(UiErrorPayload::from(AppError::Network {
+            context: "检查应用更新失败".to_string(),
+            detail: e.to_string(),
+        })),
     }
-    Ok(UpdateCheckResultDto {
-        current_version: env!("CARGO_PKG_VERSION").to_string(),
-        configured: true,
-        update_available: false,
-        latest_version: Some(env!("CARGO_PKG_VERSION").to_string()),
-        notes: "当前已是最新版本。".to_string(),
-    })
 }
 
 #[tauri::command]
@@ -176,59 +278,64 @@ pub async fn open_external_url(url: String) -> Result<(), UiErrorPayload> {
         .map_err(|e| UiErrorPayload::from(AppError::Validation(format!("无效的外部链接: {e}"))))?;
 
     let safe_url = parsed.as_str().to_string();
-    #[cfg(target_os = "windows")]
-    {
-        use std::ffi::OsStr;
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    tokio::task::spawn_blocking(move || -> Result<(), AppError> {
+        #[cfg(target_os = "windows")]
+        {
+            use std::ffi::OsStr;
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::UI::Shell::ShellExecuteW;
+            use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-        let verb: Vec<u16> = "open\0".encode_utf16().collect();
-        let target: Vec<u16> = OsStr::new(&safe_url)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let code = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                verb.as_ptr(),
-                target.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        } as isize;
-        if code <= 32 {
-            return Err(UiErrorPayload::from(AppError::Internal(format!(
-                "调用系统默认浏览器失败 (ShellExecuteW code {code})"
-            ))));
+            let verb: Vec<u16> = "open\0".encode_utf16().collect();
+            let target: Vec<u16> = OsStr::new(&safe_url)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let code = unsafe {
+                ShellExecuteW(
+                    std::ptr::null_mut(),
+                    verb.as_ptr(),
+                    target.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    SW_SHOWNORMAL,
+                )
+            } as isize;
+            if code <= 32 {
+                return Err(AppError::Internal(format!(
+                    "调用系统默认浏览器失败 (ShellExecuteW code {code})"
+                )));
+            }
         }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let mut child = std::process::Command::new("open")
-            .arg(&safe_url)
-            .spawn()
-            .map_err(|e| UiErrorPayload::from(AppError::io("调用系统默认浏览器", e)))?;
-        let _ = std::thread::Builder::new()
-            .name("reap-open-url".to_string())
-            .spawn(move || {
-                let _ = child.wait();
-            });
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let mut child = std::process::Command::new("xdg-open")
-            .arg(&safe_url)
-            .spawn()
-            .map_err(|e| UiErrorPayload::from(AppError::io("调用系统默认浏览器", e)))?;
-        let _ = std::thread::Builder::new()
-            .name("reap-xdg-open-url".to_string())
-            .spawn(move || {
-                let _ = child.wait();
-            });
-    }
-    Ok(())
+        #[cfg(target_os = "macos")]
+        {
+            let mut child = std::process::Command::new("open")
+                .arg(&safe_url)
+                .spawn()
+                .map_err(|e| AppError::io("调用系统默认浏览器", e))?;
+            let _ = std::thread::Builder::new()
+                .name("reap-open-url".to_string())
+                .spawn(move || {
+                    let _ = child.wait();
+                });
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let mut child = std::process::Command::new("xdg-open")
+                .arg(&safe_url)
+                .spawn()
+                .map_err(|e| AppError::io("调用系统默认浏览器", e))?;
+            let _ = std::thread::Builder::new()
+                .name("reap-xdg-open-url".to_string())
+                .spawn(move || {
+                    let _ = child.wait();
+                });
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| UiErrorPayload::from(AppError::Internal(format!("打开外部链接线程异常: {e}"))))?
+    .map_err(UiErrorPayload::from)
 }
 
 #[tauri::command]

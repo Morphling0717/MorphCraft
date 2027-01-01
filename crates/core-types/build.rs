@@ -1,34 +1,46 @@
+use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
 
-const FORWARDED_KEYS: &[&str] = &["MORPHCRAFT_MS_CLIENT_ID", "MORPHCRAFT_CURSEFORGE_API_KEY"];
+const KEYS: &[&str] = &["MORPHCRAFT_MS_CLIENT_ID", "MORPHCRAFT_CURSEFORGE_API_KEY"];
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
-    let env_local = Path::new("../../.env.local");
-    if env_local.exists() {
-        println!("cargo:rerun-if-changed={}", env_local.display());
-    }
-    for key in FORWARDED_KEYS {
+    for &key in KEYS {
         println!("cargo:rerun-if-env-changed={key}");
     }
 
-    if let Ok(content) = fs::read_to_string(env_local) {
-        for raw_line in content.lines() {
-            let line = raw_line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some((k, v)) = line.split_once('=') {
-                let key = k.trim();
-                let val = v.trim().trim_matches('"').trim_matches('\'');
-                if FORWARDED_KEYS.contains(&key)
-                    && !val.is_empty()
-                    && std::env::var_os(key).is_none()
-                {
-                    println!("cargo:rustc-env={key}={val}");
-                }
-            }
+    let Some(manifest_dir) = env::var_os("CARGO_MANIFEST_DIR") else {
+        return;
+    };
+    let env_local_path = PathBuf::from(manifest_dir).join("../../.env.local");
+    println!("cargo:rerun-if-changed={}", env_local_path.display());
+
+    let Ok(raw) = fs::read_to_string(&env_local_path) else {
+        return;
+    };
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        if !KEYS.contains(&key) {
+            continue;
+        }
+        // Explicit process environment variables (e.g. GitHub Actions Secrets) take precedence.
+        if env::var(key)
+            .ok()
+            .is_some_and(|existing| !existing.trim().is_empty())
+        {
+            continue;
+        }
+        let val = v.trim().trim_matches('"').trim_matches('\'').trim();
+        if !val.is_empty() {
+            println!("cargo:rustc-env={key}={val}");
         }
     }
 }

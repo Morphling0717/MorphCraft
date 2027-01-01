@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use crate::argfile::SecretArgFileGuard;
 use crate::crash_analyzer::collector::DualZoneProcessBuffer;
 use crate::log_engine::parser::{StreamLogParser, classify_plain_line};
-use crate::log_engine::redactor::redact_live_stream_patterns;
+use crate::log_engine::redactor::redact_live_stream_patterns_cow;
 
 /// Hard per-line byte cap (64 KiB) immune to Base64 texture dump OOM crashes.
 pub const MAX_LOG_LINE_BYTES: usize = 64 * 1024;
@@ -72,18 +72,35 @@ pub fn decode_resilient_line(raw: &[u8]) -> String {
 /// Redacts active session access tokens, JWTs, P2P room codes, and network secrets in real time
 /// before pushing lines to the UI ring buffer.
 pub fn redact_sensitive_text(mut text: String, secret_tokens: &[String]) -> String {
-    let mut sorted: Vec<&str> = secret_tokens
-        .iter()
-        .map(String::as_str)
-        .filter(|s| s.len() >= 8)
-        .collect();
-    sorted.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    for secret in sorted {
-        if text.contains(secret) {
-            text = text.replace(secret, "<REDACTED_TOKEN>");
+    if !secret_tokens.is_empty() {
+        let mut sorted: Vec<&str> = secret_tokens
+            .iter()
+            .map(String::as_str)
+            .filter(|s| s.len() >= 8)
+            .collect();
+        sorted.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        for secret in sorted {
+            if text.contains(secret) {
+                text = text.replace(secret, "<REDACTED_TOKEN>");
+            }
         }
     }
-    redact_live_stream_patterns(&text)
+    match redact_live_stream_patterns_cow(&text) {
+        std::borrow::Cow::Borrowed(_) => text,
+        std::borrow::Cow::Owned(redacted) => redacted,
+    }
+}
+
+fn redact_sensitive_text_presorted(mut text: String, presorted_secrets: &[String]) -> String {
+    for secret in presorted_secrets {
+        if secret.len() >= 8 && text.contains(secret.as_str()) {
+            text = text.replace(secret.as_str(), "<REDACTED_TOKEN>");
+        }
+    }
+    match redact_live_stream_patterns_cow(&text) {
+        std::borrow::Cow::Borrowed(_) => text,
+        std::borrow::Cow::Owned(redacted) => redacted,
+    }
 }
 
 /// Classifies plaintext log level while preserving `Error`/`Fatal` across indented Java stack traces
@@ -108,7 +125,7 @@ fn looks_like_jvm_boot_output(line: &str) -> bool {
 /// and `33ms / 256-line` batched emission.
 #[allow(clippy::too_many_arguments)]
 pub async fn pump_resilient_log_stream<R>(
-    mut reader: R,
+    reader: R,
     instance_id: String,
     stream_kind: LogStreamKind,
     secret_tokens: Arc<Vec<String>>,
@@ -120,6 +137,44 @@ pub async fn pump_resilient_log_stream<R>(
 ) where
     R: AsyncRead + Unpin + Send + 'static,
 {
+    let mut sorted = (*secret_tokens).clone();
+    sorted.retain(|s| s.len() >= 8 && s != "0" && s != "-");
+    sorted.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let presorted = Arc::new(sorted);
+    pump_resilient_log_stream_direct(
+        reader,
+        instance_id,
+        stream_kind,
+        presorted,
+        argfile_guard,
+        uses_wrapper,
+        seq_counter,
+        forensic_buf,
+        move |batch| {
+            let _ = tx.try_send(batch);
+        },
+    )
+    .await;
+}
+
+/// Zero-intermediate-channel streaming log pump with a `33ms` idle flush timer so trailing lines
+/// `< 256` flush immediately to the UI even when the JVM pipe goes silent after world load.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn pump_resilient_log_stream_direct<R, F>(
+    mut reader: R,
+    instance_id: String,
+    stream_kind: LogStreamKind,
+    presorted_secrets: Arc<Vec<String>>,
+    argfile_guard: Option<SecretArgFileGuard>,
+    uses_wrapper: bool,
+    seq_counter: Arc<AtomicU64>,
+    forensic_buf: Option<Arc<Mutex<DualZoneProcessBuffer>>>,
+    on_batch: F,
+) where
+    R: AsyncRead + Unpin + Send + 'static,
+    F: Fn(GameLogBatch) + Send + 'static,
+{
+    const FLUSH_INTERVAL: Duration = Duration::from_millis(33);
     let mut read_buf = [0u8; 8192];
     let mut line_buf: Vec<u8> = Vec::with_capacity(512);
     let mut batch: Vec<GameLogLine> = Vec::with_capacity(64);
@@ -128,10 +183,33 @@ pub async fn pump_resilient_log_stream<R>(
     let mut truncated = false;
 
     loop {
-        let n = match reader.read(&mut read_buf).await {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(_) => break,
+        let flush_wait = async {
+            if batch.is_empty() {
+                std::future::pending::<()>().await;
+            } else {
+                let elapsed = last_flush.elapsed();
+                if elapsed < FLUSH_INTERVAL {
+                    tokio::time::sleep(FLUSH_INTERVAL - elapsed).await;
+                }
+            }
+        };
+
+        let n = tokio::select! {
+            biased;
+            read_res = reader.read(&mut read_buf) => match read_res {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            },
+            () = flush_wait => {
+                if !batch.is_empty() {
+                    on_batch(GameLogBatch {
+                        instance_id: instance_id.clone(),
+                        lines: std::mem::take(&mut batch),
+                    });
+                    last_flush = Instant::now();
+                }
+                continue;
+            }
         };
 
         // Direct JVM spawn: first output byte proves `libjli` finished reading `@argfile`.
@@ -156,7 +234,7 @@ pub async fn pump_resilient_log_stream<R>(
                     guard.wipe_now();
                 }
 
-                let clean = redact_sensitive_text(decoded, &secret_tokens);
+                let clean = redact_sensitive_text_presorted(decoded, &presorted_secrets);
                 for ev in parser.push_line(&clean) {
                     if let Some(buf) = forensic_buf.as_ref() {
                         buf.lock().push_line(ev.text.clone());
@@ -171,13 +249,11 @@ pub async fn pump_resilient_log_stream<R>(
                     });
                 }
 
-                if batch.len() >= 256 || last_flush.elapsed() >= Duration::from_millis(33) {
-                    let _ = tx
-                        .send(GameLogBatch {
-                            instance_id: instance_id.clone(),
-                            lines: std::mem::take(&mut batch),
-                        })
-                        .await;
+                if batch.len() >= 256 || last_flush.elapsed() >= FLUSH_INTERVAL {
+                    on_batch(GameLogBatch {
+                        instance_id: instance_id.clone(),
+                        lines: std::mem::take(&mut batch),
+                    });
                     last_flush = Instant::now();
                 }
             } else if line_buf.len() < MAX_LOG_LINE_BYTES {
@@ -187,20 +263,18 @@ pub async fn pump_resilient_log_stream<R>(
             }
         }
 
-        if !batch.is_empty() && last_flush.elapsed() >= Duration::from_millis(33) {
-            let _ = tx
-                .send(GameLogBatch {
-                    instance_id: instance_id.clone(),
-                    lines: std::mem::take(&mut batch),
-                })
-                .await;
+        if !batch.is_empty() && last_flush.elapsed() >= FLUSH_INTERVAL {
+            on_batch(GameLogBatch {
+                instance_id: instance_id.clone(),
+                lines: std::mem::take(&mut batch),
+            });
             last_flush = Instant::now();
         }
     }
 
     if !line_buf.is_empty() {
         let decoded = decode_resilient_line(&line_buf);
-        let clean = redact_sensitive_text(decoded, &secret_tokens);
+        let clean = redact_sensitive_text_presorted(decoded, &presorted_secrets);
         for ev in parser.push_line(&clean) {
             if let Some(buf) = forensic_buf.as_ref() {
                 buf.lock().push_line(ev.text.clone());
@@ -231,12 +305,10 @@ pub async fn pump_resilient_log_stream<R>(
     }
 
     if !batch.is_empty() {
-        let _ = tx
-            .send(GameLogBatch {
-                instance_id,
-                lines: batch,
-            })
-            .await;
+        on_batch(GameLogBatch {
+            instance_id,
+            lines: batch,
+        });
     }
 }
 

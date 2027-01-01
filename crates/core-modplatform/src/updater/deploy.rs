@@ -8,7 +8,8 @@ use core_installer::{
 };
 use core_net::NetClient;
 use core_storage::{
-    apply_add_blob_with_state_now, remove_dir_all_preserving_cas_readonly, sync_instance_content,
+    BatchAddBlobSpec, apply_add_blobs_batch_now, remove_dir_all_preserving_cas_readonly,
+    sync_instance_content,
 };
 use core_types::{
     AppError, AppResult, InstanceLockManager, ResolvedAppPaths, TaskNode, unix_timestamp_ms,
@@ -16,7 +17,7 @@ use core_types::{
 use uuid::Uuid;
 
 use super::common::{TempDirDrop, build_instance_modpack_meta, instance_game_dir};
-use super::override_merge::extract_fresh_overrides_and_record_baselines;
+use super::fresh_overrides::extract_fresh_overrides_and_record_baselines;
 use super::source_resolver::resolve_modpack_source_to_archive;
 use super::target_materializer::materialize_modpack_targets;
 use crate::blocked_watcher::{
@@ -163,38 +164,33 @@ pub async fn install_modpack_as_instance(
         )
         .await?;
 
-        let mut installed_cas_files = 0u32;
         let total_cas_files = cas_targets.len();
         if let Some(node) = task_node
             && total_cas_files > 0
         {
+            node.checkpoint().await?;
             node.set_message(format!("正在安装 Mod 文件 (0/{total_cas_files})..."));
         }
-        for (idx, target) in cas_targets.iter().enumerate() {
-            if let Some(node) = task_node {
-                node.checkpoint().await?;
-                if (idx + 1).is_multiple_of(20) || idx + 1 == total_cas_files {
-                    node.set_message(format!(
-                        "正在安装 Mod 文件 ({}/{total_cas_files})...",
-                        idx + 1
-                    ));
-                }
-            }
-            apply_add_blob_with_state_now(
-                db,
-                paths,
-                &inst.id,
-                &game_dir,
-                target.domain,
-                &target.file_name,
-                &target.blob.sha256,
-                false,
-                "modpack",
-                target.default_enabled,
-                None,
-            )
-            .await?;
-            installed_cas_files += 1;
+        let batch_specs: Vec<BatchAddBlobSpec> = cas_targets
+            .iter()
+            .map(|target| BatchAddBlobSpec {
+                domain: target.domain,
+                file_name: target.file_name.clone(),
+                blob_sha256: target.blob.sha256.clone(),
+                force_copy: false,
+                origin: "modpack".to_string(),
+                enabled: target.default_enabled,
+                version_locked_override: None,
+            })
+            .collect();
+        let installed_cas_files =
+            apply_add_blobs_batch_now(db, paths, &inst.id, &game_dir, &batch_specs).await?;
+        if let Some(node) = task_node
+            && total_cas_files > 0
+        {
+            node.set_message(format!(
+                "正在安装 Mod 文件 ({installed_cas_files}/{total_cas_files})..."
+            ));
         }
 
         let non_cas_overrides: Vec<ModpackOverrideEntry> = spec

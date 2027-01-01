@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "core-auth"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -691,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "core-db"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "core-types",
  "serde",
@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "core-installer"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "core-db",
@@ -780,7 +780,7 @@ dependencies = [
 
 [[package]]
 name = "core-java"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "core-db",
  "core-net",
@@ -804,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "core-launcher"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "core-auth",
  "core-db",
@@ -834,13 +834,14 @@ dependencies = [
  "uuid",
  "windows-sys 0.59.0",
  "winreg",
+ "zeroize",
  "zip 2.6.1",
  "zstd",
 ]
 
 [[package]]
 name = "core-modplatform"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "core-db",
  "core-installer",
@@ -873,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "core-net"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "core-types",
@@ -898,7 +899,7 @@ dependencies = [
 
 [[package]]
 name = "core-p2p"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "core-db",
  "core-installer",
@@ -934,11 +935,12 @@ dependencies = [
 
 [[package]]
 name = "core-storage"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "core-db",
  "core-types",
+ "dashmap",
  "dunce",
  "encoding_rs",
  "flate2",
@@ -963,7 +965,7 @@ dependencies = [
 
 [[package]]
 name = "core-types"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "dashmap",
  "directories",
@@ -2793,7 +2795,7 @@ dependencies = [
 
 [[package]]
 name = "morphcraft-tauri"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -2812,6 +2814,7 @@ dependencies = [
  "fs4",
  "hex",
  "parking_lot",
+ "png",
  "reqwest",
  "serde",
  "serde_json",

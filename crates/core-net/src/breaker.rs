@@ -24,7 +24,6 @@ pub struct PoolGateManager {
 struct PoolState {
     hard_limit: usize,
     min_pacing: Duration,
-    allow_range_chunking: bool,
     semaphore: Arc<Semaphore>,
     inner: Mutex<PoolInner>,
 }
@@ -109,23 +108,23 @@ impl PoolGateManager {
         let mut map = HashMap::new();
         map.insert(
             UpstreamPool::Bmclapi,
-            Arc::new(PoolState::new(bmcl_cap, Duration::from_millis(35), false)),
+            Arc::new(PoolState::new(bmcl_cap, Duration::from_millis(35))),
         );
         map.insert(
             UpstreamPool::Mcim,
-            Arc::new(PoolState::new(16, Duration::from_millis(20), false)),
+            Arc::new(PoolState::new(16, Duration::from_millis(20))),
         );
         map.insert(
             UpstreamPool::Official,
-            Arc::new(PoolState::new(24, Duration::ZERO, true)),
+            Arc::new(PoolState::new(24, Duration::ZERO)),
         );
         map.insert(
             UpstreamPool::MavenMirror,
-            Arc::new(PoolState::new(16, Duration::from_millis(15), true)),
+            Arc::new(PoolState::new(16, Duration::from_millis(15))),
         );
         map.insert(
             UpstreamPool::JavaMirror,
-            Arc::new(PoolState::new(8, Duration::from_millis(20), true)),
+            Arc::new(PoolState::new(8, Duration::from_millis(20))),
         );
         Self {
             pools: Arc::new(map),
@@ -184,12 +183,6 @@ impl PoolGateManager {
         inner
             .cooldown_until
             .is_some_and(|until| Instant::now() < until)
-    }
-
-    pub fn allows_range_chunking(&self, pool: UpstreamPool) -> bool {
-        self.pools
-            .get(&pool)
-            .is_some_and(|st| st.allow_range_chunking)
     }
 
     pub async fn acquire(&self, pool: UpstreamPool) -> PoolLease {
@@ -352,11 +345,10 @@ impl PoolGateManager {
 }
 
 impl PoolState {
-    fn new(hard_limit: usize, min_pacing: Duration, allow_range_chunking: bool) -> Self {
+    fn new(hard_limit: usize, min_pacing: Duration) -> Self {
         Self {
             hard_limit,
             min_pacing,
-            allow_range_chunking,
             semaphore: Arc::new(Semaphore::new(hard_limit)),
             inner: Mutex::new(PoolInner {
                 soft_limit: hard_limit,

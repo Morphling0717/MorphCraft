@@ -1,24 +1,27 @@
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{BufReader, Read};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use core_java::{JavaRuntimeInfo, safe_join_under};
-use core_net::{DownloadRequest, NetClient};
+use core_java::JavaRuntimeInfo;
+use core_net::NetClient;
 use core_types::{AppError, AppResult, TaskNode};
-use futures_util::stream::{self, StreamExt};
 use serde::Deserialize;
 use tracing::{debug, info};
 use uuid::Uuid;
-use zip::ZipArchive;
 
-use crate::component::MavenCoordinate;
 use crate::processors::batch_launcher::{
     ResolvedProcessorCommand, compute_file_sha1, execute_processors_with_fallback,
     is_empty_or_corrupt_zip,
 };
 use crate::processors::mojmaps::{parse_processor_options, try_handle_download_mojmaps};
+use crate::processors::profile_io::{
+    download_profile_libraries, extract_embedded_maven_jars, extract_profile_data_entries,
+};
+pub use crate::processors::profile_io::{
+    read_jar_main_class, resolve_literal_or_tokens, resolve_maven_artifact_path,
+    validate_processor_output_path,
+};
 use crate::version_json::{LibrarySpec, VersionJson};
 
 /// Modern `install_profile.json` schema (`"spec": 0` or `1`) shared by Forge `1.12.2-2851+`,
@@ -90,8 +93,9 @@ pub fn is_processor_output_directory(
 /// 2. Downloads all `profile.libraries` via `core-net` domestic mirrors;
 /// 3. Copies clean vanilla `minecraft.jar` into an isolated temp workspace (never exposing shared cache!);
 /// 4. Interpolates `data` & `args` (`{VAR}`, `'literal'`, `[maven:coord]`, `/data/...` extraction);
-/// 5. Skips outputs that are already valid on disk (0ms idempotency);
-/// 6. Accelerates `DOWNLOAD_MOJMAPS` via BMCLAPI + runs remaining processors in single-JVM `MultiJarLauncher`
+/// 5. Enforces lexical path normalization & `store_dir` / `temp_root` containment on all outputs;
+/// 6. Skips outputs that are already valid on disk (0ms idempotency);
+/// 7. Accelerates `DOWNLOAD_MOJMAPS` via BMCLAPI + runs remaining processors in single-JVM `MultiJarLauncher`
 ///    with `zlib-ng` probe, 22B empty-ZIP poison detection, and automatic per-process fallback!
 #[allow(clippy::too_many_arguments)]
 pub async fn run_modern_install_processors(
@@ -105,16 +109,13 @@ pub async fn run_modern_install_processors(
     libraries_dir: &Path,
     task_node: Option<&Arc<TaskNode>>,
 ) -> AppResult<Vec<String>> {
-    // Step 1: Extract embedded `maven/**` entries & profile.path artifact from installer JAR
     if let Some(node) = task_node {
         node.set_message(format!("正在解包 {} 内置构件...", profile.version));
     }
     extract_embedded_maven_jars(installer_jar, libraries_dir).await?;
 
-    // Step 2: Download all processor dependency libraries concurrently via core-net
     download_profile_libraries(net, &profile.libraries, libraries_dir, task_node).await?;
 
-    // Collect client-side processors
     let client_processors: Vec<&ProcessorSpec> = profile
         .processors
         .iter()
@@ -129,7 +130,6 @@ pub async fn run_modern_install_processors(
         return Ok(Vec::new());
     }
 
-    // Step 3: Isolated temporary sandbox + physical copy of clean vanilla `minecraft.jar`
     let temp_root = store_dir
         .join(".tmp")
         .join(format!("proc_{}", Uuid::now_v7().simple()));
@@ -148,7 +148,6 @@ pub async fn run_modern_install_processors(
         }
     }
 
-    // Step 4: Build macro variable table (`data` + 6 built-in macros)
     let mut vars: HashMap<String, String> = HashMap::new();
     vars.insert("SIDE".to_string(), "client".to_string());
     vars.insert(
@@ -180,7 +179,7 @@ pub async fn run_modern_install_processors(
             .await?;
     vars.extend(extracted_data);
 
-    // Step 5: Resolve processor commands, check idempotency, and handle DOWNLOAD_MOJMAPS via BMCLAPI
+    let norm_libs = dunce::simplified(libraries_dir);
     let mut pending_jvm_cmds: Vec<ResolvedProcessorCommand> = Vec::new();
     let mut recorded_outputs: Vec<String> = Vec::new();
     for proc_spec in client_processors {
@@ -196,7 +195,6 @@ pub async fn run_modern_install_processors(
             .map(|a| resolve_literal_or_tokens(a, &vars, libraries_dir))
             .collect();
 
-        // Build expected outputs map (explicit outputs + sniffed `--output` / `--out-jar` excluding directories!)
         let opts = parse_processor_options(&resolved_args);
         let mut expected_outputs: HashMap<PathBuf, Option<String>> = HashMap::new();
         for (k, v) in &proc_spec.outputs {
@@ -205,22 +203,35 @@ pub async fn run_modern_install_processors(
                 .trim_matches('\'')
                 .trim()
                 .to_string();
-            let out_path = PathBuf::from(&out_path_str);
-            if !is_processor_output_directory(&out_path_str, &opts, store_dir, libraries_dir) {
-                expected_outputs.insert(out_path, (!sha_str.is_empty()).then_some(sha_str));
+            let is_dir =
+                is_processor_output_directory(&out_path_str, &opts, store_dir, libraries_dir);
+            let validated = validate_processor_output_path(
+                Path::new(&out_path_str),
+                store_dir,
+                Some(&temp_root),
+                is_dir,
+            )?;
+            if !is_dir {
+                expected_outputs.insert(validated, (!sha_str.is_empty()).then_some(sha_str));
             }
         }
         for flag in ["output", "out-jar"] {
-            if let Some(out_str) = opts.get(flag)
-                && !is_processor_output_directory(out_str, &opts, store_dir, libraries_dir)
-            {
-                expected_outputs
-                    .entry(PathBuf::from(out_str))
-                    .or_insert(None);
+            if let Some(out_str) = opts.get(flag) {
+                let is_dir =
+                    is_processor_output_directory(out_str, &opts, store_dir, libraries_dir);
+                let validated = validate_processor_output_path(
+                    Path::new(out_str),
+                    store_dir,
+                    Some(&temp_root),
+                    is_dir,
+                )?;
+                if !is_dir {
+                    expected_outputs.entry(validated).or_insert(None);
+                }
             }
         }
         for out_path in expected_outputs.keys() {
-            if let Ok(rel) = out_path.strip_prefix(libraries_dir) {
+            if let Ok(rel) = out_path.strip_prefix(norm_libs) {
                 let rel_str = rel.to_string_lossy().replace('\\', "/");
                 if !rel_str.is_empty() && !recorded_outputs.contains(&rel_str) {
                     recorded_outputs.push(rel_str);
@@ -228,25 +239,23 @@ pub async fn run_modern_install_processors(
             }
         }
 
-        // Idempotency shortcut: skip processor when all declared file outputs already exist and verify cleanly
         if !expected_outputs.is_empty() && all_outputs_currently_valid(&expected_outputs) {
             debug!(jar = %proc_spec.jar, "Skipping already-valid processor outputs");
             continue;
         }
 
-        // Accelerate DOWNLOAD_MOJMAPS through domestic BMCLAPI mirror (zero overseas InstallerTools stall!)
-        if try_handle_download_mojmaps(net, vanilla_version, &resolved_args, task_node).await? {
+        if try_handle_download_mojmaps(net, vanilla_version, &resolved_args, store_dir, task_node)
+            .await?
+        {
             continue;
         }
 
-        // Ensure parent dirs exist for outputs
         for out_path in expected_outputs.keys() {
             if let Some(parent) = out_path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
         }
 
-        // Resolve processor main JAR, its MANIFEST.MF `Main-Class`, and full classpath
         let main_jar = resolve_maven_artifact_path(&proc_spec.jar, libraries_dir)?;
         let main_class = read_jar_main_class(&main_jar)?;
         let mut classpath = Vec::with_capacity(proc_spec.classpath.len() + 1);
@@ -270,7 +279,6 @@ pub async fn run_modern_install_processors(
         return Ok(recorded_outputs);
     }
 
-    // Step 6: Execute remaining processors via single-JVM MultiJarLauncher (+ per-process fallback)
     let java_exe = PathBuf::from(&java_runtime.executable_path);
     execute_processors_with_fallback(&java_exe, &temp_root, &pending_jvm_cmds, task_node).await?;
     Ok(recorded_outputs)
@@ -330,318 +338,6 @@ fn all_outputs_currently_valid(outputs: &HashMap<PathBuf, Option<String>>) -> bo
         }
     }
     true
-}
-
-async fn extract_embedded_maven_jars(installer_jar: &Path, libraries_dir: &Path) -> AppResult<()> {
-    let jar_path = installer_jar.to_path_buf();
-    let lib_root = libraries_dir.to_path_buf();
-    tokio::task::spawn_blocking(move || -> AppResult<()> {
-        let f = File::open(&jar_path).map_err(|e| AppError::io("打开加载器安装包", e))?;
-        let mut archive = ZipArchive::new(BufReader::new(f))
-            .map_err(|e| AppError::Internal(format!("解析安装包 ZIP 失败: {e}")))?;
-
-        for i in 0..archive.len() {
-            let mut entry = archive
-                .by_index(i)
-                .map_err(|e| AppError::Internal(format!("读取安装包条目失败: {e}")))?;
-            if entry.is_dir() {
-                continue;
-            }
-            let Some(rel) = entry.name().strip_prefix("maven/") else {
-                continue;
-            };
-            if rel.is_empty() {
-                continue;
-            }
-            let dst = safe_join_under(&lib_root, rel)?;
-            if let Some(parent) = dst.parent() {
-                fs::create_dir_all(parent).map_err(|e| AppError::io("创建内置库目录", e))?;
-            }
-            // Idempotent & running-instance-safe write: skip if an existing shared library already
-            // matches the ZIP entry's size (avoiding Windows `os error 32` / Unix `SIGBUS` when
-            // another instance is actively running with the same library open!).
-            let expected_size = entry.size();
-            if expected_size > 0
-                && fs::metadata(&dst).is_ok_and(|m| m.is_file() && m.len() == expected_size)
-            {
-                continue;
-            }
-            let tmp = dst.with_extension(format!("jar.{}.tmp", uuid::Uuid::now_v7().simple()));
-            let copy_res = (|| -> AppResult<()> {
-                let mut out =
-                    File::create(&tmp).map_err(|e| AppError::io("写入内置库暂存文件", e))?;
-                std::io::copy(&mut entry, &mut out)
-                    .map_err(|e| AppError::io("解压内置库文件", e))?;
-                Ok(())
-            })();
-            if let Err(err) = copy_res {
-                let _ = fs::remove_file(&tmp);
-                return Err(err);
-            }
-            if let Err(err) = fs::rename(&tmp, &dst) {
-                let _ = fs::remove_file(&tmp);
-                // If another running JVM holds `dst` open and it already has matching size, treat as cache hit.
-                if !(expected_size > 0
-                    && fs::metadata(&dst).is_ok_and(|m| m.is_file() && m.len() == expected_size))
-                {
-                    return Err(AppError::io("原子落盘内置库文件", err));
-                }
-            }
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| AppError::Internal(format!("解压内置构件线程异常: {e}")))?
-}
-
-async fn extract_profile_data_entries(
-    installer_jar: &Path,
-    data: &HashMap<String, DataEntry>,
-    temp_root: &Path,
-    libraries_dir: &Path,
-) -> AppResult<HashMap<String, String>> {
-    let jar_path = installer_jar.to_path_buf();
-    let data_owned = data.clone();
-    let temp_owned = temp_root.to_path_buf();
-    let libs_owned = libraries_dir.to_path_buf();
-
-    tokio::task::spawn_blocking(move || -> AppResult<HashMap<String, String>> {
-        let f = File::open(&jar_path).map_err(|e| AppError::io("打开安装包提取 data", e))?;
-        let mut archive = ZipArchive::new(BufReader::new(f))
-            .map_err(|e| AppError::Internal(format!("解析安装包失败: {e}")))?;
-
-        let mut resolved = HashMap::new();
-        for (key, entry) in data_owned {
-            let val = entry.client.trim();
-            if val.starts_with('[') && val.ends_with(']') {
-                let inner = &val[1..val.len() - 1];
-                let p = resolve_maven_artifact_path(inner, &libs_owned)?;
-                resolved.insert(key, dunce::simplified(&p).to_string_lossy().to_string());
-            } else if val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2 {
-                resolved.insert(key, val[1..val.len() - 1].to_string());
-            } else if let Some(entry_name) = val.strip_prefix('/') {
-                let dst = safe_join_under(&temp_owned.join("data"), entry_name)?;
-                if let Some(parent) = dst.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|e| AppError::io("创建 data 临时目录", e))?;
-                }
-                if let Ok(mut zip_entry) = archive.by_name(entry_name) {
-                    let mut out =
-                        File::create(&dst).map_err(|e| AppError::io("写出安装包 data 文件", e))?;
-                    std::io::copy(&mut zip_entry, &mut out)
-                        .map_err(|e| AppError::io("解压 data 条目", e))?;
-                    resolved.insert(key, dunce::simplified(&dst).to_string_lossy().to_string());
-                } else {
-                    resolved.insert(key, val.to_string());
-                }
-            } else {
-                resolved.insert(key, val.to_string());
-            }
-        }
-        Ok(resolved)
-    })
-    .await
-    .map_err(|e| AppError::Internal(format!("提取 data 字典线程异常: {e}")))?
-}
-
-async fn download_profile_libraries(
-    net: &NetClient,
-    libraries: &[LibrarySpec],
-    libraries_dir: &Path,
-    task_node: Option<&Arc<TaskNode>>,
-) -> AppResult<()> {
-    let mut requests = Vec::new();
-    for lib in libraries {
-        let Some(coord) = MavenCoordinate::parse(&lib.name) else {
-            continue;
-        };
-        let rel = lib
-            .downloads
-            .as_ref()
-            .and_then(|d| d.artifact.as_ref())
-            .and_then(|a| a.path.clone())
-            .unwrap_or_else(|| coord.to_relative_path());
-        let dest = safe_join_under(libraries_dir, &rel)?;
-
-        let (url_opt, sha1_opt, size_opt) =
-            if let Some(art) = lib.downloads.as_ref().and_then(|d| d.artifact.as_ref()) {
-                (
-                    (!art.url.trim().is_empty()).then(|| art.url.clone()),
-                    art.sha1.clone(),
-                    art.size,
-                )
-            } else if let Some(base) = lib.url.as_deref().filter(|u| !u.trim().is_empty()) {
-                (
-                    Some(format!("{}/{}", base.trim_end_matches('/'), rel)),
-                    None,
-                    None,
-                )
-            } else {
-                (None, None, None)
-            };
-
-        // Embedded installer libraries have empty URL and were already extracted from `maven/`;
-        // if still absent from disk, fall back to Mojang's official libraries repository!
-        let url = match url_opt {
-            Some(u) => u,
-            None => {
-                if dest.is_file() {
-                    continue;
-                }
-                format!("https://libraries.minecraft.net/{rel}")
-            }
-        };
-        let valid_sha1 = crate::vanilla::non_empty_sha1(sha1_opt.as_deref());
-        if dest.is_file() && valid_sha1.is_none() && fs::metadata(&dest).is_ok_and(|m| m.len() > 0)
-        {
-            continue;
-        }
-        requests.push(DownloadRequest::from_official(
-            &url,
-            net.mirror_preference(),
-            dest,
-            valid_sha1,
-            size_opt,
-        ));
-    }
-
-    if requests.is_empty() {
-        return Ok(());
-    }
-
-    if let Some(node) = task_node {
-        node.set_message(format!(
-            "正在下载加载器处理器依赖库（共 {} 个）...",
-            requests.len()
-        ));
-    }
-
-    let results: Vec<AppResult<_>> = stream::iter(requests)
-        .map(|req| {
-            let net_ref = net.clone();
-            let node_ref = task_node.cloned();
-            async move {
-                if let Some(n) = &node_ref
-                    && n.is_canceled()
-                {
-                    return Err(AppError::Canceled);
-                }
-                net_ref
-                    .download_file(&req, node_ref.as_deref().map(|n| (n, None)))
-                    .await
-            }
-        })
-        .buffer_unordered(16)
-        .collect()
-        .await;
-
-    for r in results {
-        r?;
-    }
-    Ok(())
-}
-
-/// Evaluates a processor argument or `outputs` token with full support for:
-/// `{VAR}`, `'literal'`, `[group:artifact:version[:classifier][@ext]]`, and inline `{VAR}` interpolation.
-pub fn resolve_literal_or_tokens(
-    raw: &str,
-    vars: &HashMap<String, String>,
-    libraries_dir: &Path,
-) -> String {
-    let trimmed = raw.trim();
-    if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() >= 2 {
-        let inner = &trimmed[1..trimmed.len() - 1];
-        if let Ok(p) = resolve_maven_artifact_path(inner, libraries_dir) {
-            return dunce::simplified(&p).to_string_lossy().to_string();
-        }
-    }
-    if trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2 {
-        return trimmed[1..trimmed.len() - 1].to_string();
-    }
-
-    // Inline `{KEY}` substitution + inline `[coord]` replacement
-    let mut out = String::with_capacity(trimmed.len() + 16);
-    let chars: Vec<char> = trimmed.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '{'
-            && let Some(end_rel) = chars[i + 1..].iter().position(|&c| c == '}')
-        {
-            let key: String = chars[i + 1..i + 1 + end_rel].iter().collect();
-            if let Some(val) = vars.get(&key) {
-                out.push_str(val);
-            } else {
-                out.push('{');
-                out.push_str(&key);
-                out.push('}');
-            }
-            i += end_rel + 2;
-            continue;
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-
-    // If result after macro expansion is a `[coord]` reference, resolve it too
-    if out.starts_with('[') && out.ends_with(']') && out.len() >= 2 {
-        let inner = &out[1..out.len() - 1];
-        if let Ok(p) = resolve_maven_artifact_path(inner, libraries_dir) {
-            return dunce::simplified(&p).to_string_lossy().to_string();
-        }
-    }
-    out
-}
-
-pub fn resolve_maven_artifact_path(coord_str: &str, libraries_dir: &Path) -> AppResult<PathBuf> {
-    let coord = MavenCoordinate::parse(coord_str)
-        .ok_or_else(|| AppError::Internal(format!("无法解析处理器 Maven 坐标：{coord_str}")))?;
-    safe_join_under(libraries_dir, &coord.to_relative_path())
-}
-
-/// Reads `Main-Class` from a JAR's `META-INF/MANIFEST.MF`, honoring Oracle's 72-byte continuation lines.
-pub fn read_jar_main_class(jar_path: &Path) -> AppResult<String> {
-    let f = File::open(jar_path)
-        .map_err(|e| AppError::io(format!("打开处理器 JAR {}", jar_path.display()), e))?;
-    let mut archive = ZipArchive::new(BufReader::new(f))
-        .map_err(|e| AppError::Internal(format!("读取处理器 JAR 失败: {e}")))?;
-    let mut manifest = archive.by_name("META-INF/MANIFEST.MF").map_err(|_| {
-        AppError::Internal(format!(
-            "处理器 JAR 缺少 META-INF/MANIFEST.MF：{}",
-            jar_path.display()
-        ))
-    })?;
-    let mut raw = String::new();
-    manifest
-        .read_to_string(&mut raw)
-        .map_err(|e| AppError::io("读取 MANIFEST.MF", e))?;
-
-    let mut unfolded_lines: Vec<String> = Vec::new();
-    for line in raw.lines() {
-        let line = line.trim_end_matches('\r');
-        if let Some(cont) = line.strip_prefix(' ') {
-            if let Some(last) = unfolded_lines.last_mut() {
-                last.push_str(cont);
-            }
-        } else {
-            unfolded_lines.push(line.to_string());
-        }
-    }
-
-    for line in unfolded_lines {
-        if let Some((k, v)) = line.split_once(':')
-            && k.trim().eq_ignore_ascii_case("Main-Class")
-        {
-            let mc = v.trim();
-            if !mc.is_empty() {
-                return Ok(mc.to_string());
-            }
-        }
-    }
-
-    Err(AppError::Internal(format!(
-        "处理器 {} 的 MANIFEST.MF 中未声明 Main-Class",
-        jar_path.display()
-    )))
 }
 
 struct TempDirGuard(PathBuf);

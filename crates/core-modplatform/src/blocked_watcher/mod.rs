@@ -9,6 +9,8 @@ use std::sync::Arc;
 use core_db::CasBlobRow;
 use core_types::AppResult;
 
+use crate::models::BlockedDownloadSessionDto;
+
 pub use self::capture_callback::make_instance_capture_callback;
 pub use self::session_registry::BlockedDownloadRegistry;
 pub use self::tier12_resolver::{
@@ -21,6 +23,10 @@ pub type BlockedCaptureCallback = Arc<
         + Send
         + Sync,
 >;
+
+/// Push notification hook invoked whenever any active blocked download session starts,
+/// captures an item, updates status, finishes, or cancels.
+pub type BlockedSessionChangeHook = Arc<dyn Fn(BlockedDownloadSessionDto) + Send + Sync>;
 
 /// Metadata describing a CurseForge file whose `downloadUrl` was null (third-party distribution disabled).
 #[derive(Debug, Clone)]

@@ -6,10 +6,16 @@ use core_types::AppResult;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use crate::catalog_disk_cache::{
+    CATALOG_CACHE_TTL, read_disk_catalog_snapshot, try_claim_bg_refresh,
+    write_disk_catalog_snapshot,
+};
+
 pub const MOJANG_VERSION_MANIFEST_V2_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 
-const VERSION_CATALOG_CACHE_TTL: Duration = Duration::from_secs(300);
+const VERSION_CATALOG_CACHE_TTL: Duration = CATALOG_CACHE_TTL;
+const MC_VERSIONS_DISK_SNAPSHOT: &str = "mc_versions_v1.json";
 
 static VERSION_CATALOG_CACHE: OnceLock<RwLock<Option<(Instant, VersionCatalog)>>> = OnceLock::new();
 
@@ -92,6 +98,33 @@ pub async fn fetch_version_catalog(net: &NetClient) -> AppResult<VersionCatalog>
         return Ok(cached.clone());
     }
 
+    if let Some((disk_catalog, is_stale)) =
+        read_disk_catalog_snapshot::<VersionCatalog>(MC_VERSIONS_DISK_SNAPSHOT).await
+    {
+        let seed_instant = if is_stale {
+            Instant::now()
+                .checked_sub(VERSION_CATALOG_CACHE_TTL.saturating_sub(Duration::from_secs(60)))
+                .unwrap_or_else(Instant::now)
+        } else {
+            Instant::now()
+        };
+        if let Ok(mut guard) = version_catalog_cache().write() {
+            *guard = Some((seed_instant, disk_catalog.clone()));
+        }
+        if is_stale && let Some(_bg_guard) = try_claim_bg_refresh(MC_VERSIONS_DISK_SNAPSHOT) {
+            let net_bg = net.clone();
+            tokio::spawn(async move {
+                let _hold = _bg_guard;
+                let _ = fetch_and_persist_version_catalog(&net_bg).await;
+            });
+        }
+        return Ok(disk_catalog);
+    }
+
+    fetch_and_persist_version_catalog(net).await
+}
+
+async fn fetch_and_persist_version_catalog(net: &NetClient) -> AppResult<VersionCatalog> {
     let raw: RawVersionManifestV2 = net
         .fetch_json_with_verdict(
             MOJANG_VERSION_MANIFEST_V2_URL,
@@ -109,6 +142,7 @@ pub async fn fetch_version_catalog(net: &NetClient) -> AppResult<VersionCatalog>
     if let Ok(mut guard) = version_catalog_cache().write() {
         *guard = Some((Instant::now(), catalog.clone()));
     }
+    write_disk_catalog_snapshot(MC_VERSIONS_DISK_SNAPSHOT.to_string(), catalog.clone()).await;
     Ok(catalog)
 }
 

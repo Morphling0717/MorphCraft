@@ -16,8 +16,10 @@ pub use jvm_tuner::{
 };
 pub use provisioner::{
     ensure_java_runtime, required_java_major, safe_join_under, select_best_java,
+    try_select_warm_cached_java,
 };
 pub use scanner::{
-    JavaArch, JavaRuntimeInfo, derive_javaw_path, detect_binary_arch, is_blacklisted_java_path,
-    parse_java_major, probe_java_executable, scan_java_runtimes,
+    JavaArch, JavaRuntimeInfo, derive_javaw_path, detect_binary_arch, invalidate_java_scan_cache,
+    is_blacklisted_java_path, parse_java_major, probe_java_executable, scan_java_runtimes,
+    scan_java_runtimes_opts,
 };

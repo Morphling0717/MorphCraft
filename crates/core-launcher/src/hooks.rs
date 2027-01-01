@@ -267,34 +267,80 @@ where
         AppError::io(format!("执行 {stage_label} 钩子命令 `{prog}`"), e)
     })?;
 
-    const MAX_HOOK_OUTPUT_BYTES: u64 = 256 * 1024;
+    const MAX_HOOK_OUTPUT_BYTES: usize = 256 * 1024;
+
+    async fn pump_hook_pipe<R, F>(
+        mut pipe: R,
+        level: LogLevel,
+        prefix: String,
+        max_bytes: usize,
+        cb: F,
+    ) where
+        R: tokio::io::AsyncRead + Unpin,
+        F: Fn(LogLevel, String),
+    {
+        let mut chunk = [0u8; 4096];
+        let mut line_buf: Vec<u8> = Vec::with_capacity(256);
+        let mut captured_total = 0usize;
+        let mut announced_truncation = false;
+
+        loop {
+            let n = match pipe.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            if captured_total >= max_bytes {
+                // Keep draining child stdout/stderr to EOF so long hook scripts never die of SIGPIPE/BrokenPipe!
+                continue;
+            }
+            let allowed = (max_bytes - captured_total).min(n);
+            captured_total += allowed;
+            for &b in &chunk[..allowed] {
+                if b == b'\n' {
+                    let s = decode_resilient_line(&line_buf);
+                    line_buf.clear();
+                    if !s.is_empty() {
+                        cb(level, format!("{prefix} {s}"));
+                    }
+                } else if line_buf.len() < 16 * 1024 {
+                    line_buf.push(b);
+                }
+            }
+            if captured_total >= max_bytes && !announced_truncation {
+                announced_truncation = true;
+                if !line_buf.is_empty() {
+                    let s = decode_resilient_line(&line_buf);
+                    line_buf.clear();
+                    if !s.is_empty() {
+                        cb(level, format!("{prefix} {s}"));
+                    }
+                }
+                cb(
+                    LogLevel::Warn,
+                    format!("{prefix} ...[钩子日志超过 256 KiB，后续输出已静默排空以保护管道]"),
+                );
+            }
+        }
+        if !line_buf.is_empty() && !announced_truncation {
+            let s = decode_resilient_line(&line_buf);
+            if !s.is_empty() {
+                cb(level, format!("{prefix} {s}"));
+            }
+        }
+    }
 
     let stdout_task = child.stdout.take().map(|pipe| {
         let cb = on_log.clone();
-        let stage = stage_label.to_string();
+        let prefix = format!("[Hook/{stage_label}]");
         tokio::spawn(async move {
-            let mut buf = Vec::new();
-            let _ = pipe.take(MAX_HOOK_OUTPUT_BYTES).read_to_end(&mut buf).await;
-            for line in buf.split(|&b| b == b'\n') {
-                let s = decode_resilient_line(line);
-                if !s.is_empty() {
-                    cb(LogLevel::Info, format!("[Hook/{stage}] {s}"));
-                }
-            }
+            pump_hook_pipe(pipe, LogLevel::Info, prefix, MAX_HOOK_OUTPUT_BYTES, cb).await;
         })
     });
     let stderr_task = child.stderr.take().map(|pipe| {
         let cb = on_log.clone();
-        let stage = stage_label.to_string();
+        let prefix = format!("[Hook/{stage_label}/stderr]");
         tokio::spawn(async move {
-            let mut buf = Vec::new();
-            let _ = pipe.take(MAX_HOOK_OUTPUT_BYTES).read_to_end(&mut buf).await;
-            for line in buf.split(|&b| b == b'\n') {
-                let s = decode_resilient_line(line);
-                if !s.is_empty() {
-                    cb(LogLevel::Warn, format!("[Hook/{stage}/stderr] {s}"));
-                }
-            }
+            pump_hook_pipe(pipe, LogLevel::Warn, prefix, MAX_HOOK_OUTPUT_BYTES, cb).await;
         })
     });
 

@@ -5,10 +5,13 @@ import {
   WalkingAnimation,
 } from "skinview3d";
 import {
+  BufferGeometry,
   CanvasTexture,
   Euler,
   Group,
+  Material,
   Matrix4,
+  Mesh,
   PerspectiveCamera,
   Quaternion,
   Vector3,
@@ -41,8 +44,6 @@ import {
 } from "./skinTextureLoader";
 import type { CharacterVoxelProps } from "./voxelProps";
 
-export { INTRO_TOTAL_SEC } from "./introKeyframes";
-
 export interface ChoreographyContext {
   camera: PerspectiveCamera;
   viewportWidth: number;
@@ -50,6 +51,7 @@ export interface ChoreographyContext {
   pedestalTopWorldPos: Vector3;
   portalTargetWorldPos: Vector3;
   poseMode: CharacterPoseMode;
+  chestOpen: boolean;
   isDownloading: boolean;
   isP2pActive: boolean;
   hasActiveCrash: boolean;
@@ -65,6 +67,9 @@ export class PlayerChoreographer {
 
   private skinTex: CanvasTexture | null = null;
   private capeTex: CanvasTexture | null = null;
+  private disposed = false;
+  private skinReqSeq = 0;
+  private capeReqSeq = 0;
 
   private readonly walkAnim = new WalkingAnimation();
   private readonly runAnim = new RunningAnimation();
@@ -84,6 +89,8 @@ export class PlayerChoreographer {
   private hopTimer = 0;
   private spinTimer = 0;
   private pokeTimer = 0;
+  private rummageTimer = 0;
+  private chestLookWeight = 0;
   private launchPortalTimer = 0;
 
   constructor(props: CharacterVoxelProps) {
@@ -109,11 +116,14 @@ export class PlayerChoreographer {
     capeDataUrl: string | null,
     slimArms: boolean,
   ): void {
+    if (this.disposed) return;
     this.player.skin.modelType = slimArms ? "slim" : "default";
 
+    const skinSeq = ++this.skinReqSeq;
     if (skinDataUrl) {
       const img = new Image();
       img.onload = () => {
+        if (this.disposed || skinSeq !== this.skinReqSeq) return;
         if (this.skinTex) this.skinTex.dispose();
         this.skinTex = createNormalizedSkinTexture(img);
         this.player.skin.map = this.skinTex;
@@ -122,9 +132,11 @@ export class PlayerChoreographer {
       img.src = skinDataUrl;
     }
 
+    const capeSeq = ++this.capeReqSeq;
     if (capeDataUrl) {
       const capeImg = new Image();
       capeImg.onload = () => {
+        if (this.disposed || capeSeq !== this.capeReqSeq) return;
         if (this.capeTex) this.capeTex.dispose();
         this.capeTex = createCapeTexture(capeImg);
         this.player.cape.map = this.capeTex;
@@ -178,6 +190,10 @@ export class PlayerChoreographer {
 
   triggerPoke(): void {
     if (!this.introActive) this.pokeTimer = 0.78;
+  }
+
+  triggerChestRummage(): void {
+    if (!this.introActive) this.rummageTimer = 0.44;
   }
 
   triggerLaunchPortalLeap(): void {
@@ -239,9 +255,19 @@ export class PlayerChoreographer {
       hopY = Math.max(hopY, Math.sin(p * Math.PI) * 0.4);
     }
 
+    const targetChestLook = ctx.chestOpen ? 1 : 0;
+    this.chestLookWeight +=
+      (targetChestLook - this.chestLookWeight) * Math.min(1, dt * 5.8);
+    const chestYawOffset = -0.52 * this.chestLookWeight;
+
     this.footPivot.position.set(ped.x, ped.y + hopY, ped.z);
     this.footPivot.quaternion.setFromEuler(
-      new Euler(this.userPitch, this.userYaw + spinOffset, 0, "XYZ"),
+      new Euler(
+        this.userPitch,
+        this.userYaw + chestYawOffset + spinOffset,
+        0,
+        "XYZ",
+      ),
     );
     this.footPivot.scale.setScalar(HERO_SCALE);
 
@@ -303,6 +329,23 @@ export class PlayerChoreographer {
           -2.45 + Math.sin(waveWindow * 14) * 0.32;
         this.player.skin.rightArm.rotation.x = -0.2;
       }
+    }
+
+    if (this.chestLookWeight > 0.005) {
+      this.player.skin.head.rotation.y -= 0.24 * this.chestLookWeight;
+      this.player.skin.head.rotation.x += 0.17 * this.chestLookWeight;
+      this.player.skin.head.rotation.z -= 0.06 * this.chestLookWeight;
+      this.player.skin.body.rotation.x += 0.06 * this.chestLookWeight;
+    }
+
+    if (this.rummageTimer > 0) {
+      this.rummageTimer = Math.max(0, this.rummageTimer - dt);
+      const p = 1 - this.rummageTimer / 0.44;
+      const arc = Math.sin(p * Math.PI);
+      this.player.skin.head.rotation.x += arc * 0.22;
+      this.player.skin.rightArm.rotation.x = -0.95 - arc * 0.48;
+      this.player.skin.rightArm.rotation.z = -0.18;
+      this.footPivot.position.y += arc * 0.14;
     }
 
     if (this.pokeTimer > 0) {
@@ -556,7 +599,39 @@ export class PlayerChoreographer {
   }
 
   dispose(): void {
-    if (this.skinTex) this.skinTex.dispose();
-    if (this.capeTex) this.capeTex.dispose();
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.skinTex) {
+      this.skinTex.dispose();
+      this.skinTex = null;
+    }
+    if (this.capeTex) {
+      this.capeTex.dispose();
+      this.capeTex = null;
+    }
+
+    const disposedGeos = new Set<BufferGeometry>();
+    const disposedMats = new Set<Material>();
+    this.player.traverse((obj) => {
+      if (obj instanceof Mesh) {
+        const geo = obj.geometry as BufferGeometry | undefined;
+        if (geo && !disposedGeos.has(geo)) {
+          disposedGeos.add(geo);
+          geo.dispose();
+        }
+        const mat = obj.material as Material | Material[] | undefined;
+        if (Array.isArray(mat)) {
+          for (const m of mat) {
+            if (m && !disposedMats.has(m)) {
+              disposedMats.add(m);
+              m.dispose();
+            }
+          }
+        } else if (mat && !disposedMats.has(mat)) {
+          disposedMats.add(mat);
+          mat.dispose();
+        }
+      }
+    });
   }
 }

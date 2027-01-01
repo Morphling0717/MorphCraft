@@ -13,7 +13,6 @@ use super::{ActiveProcessEntry, GameProcessManager, resolve_game_dir};
 use crate::argfile::sweep_orphaned_argfiles;
 use crate::hooks::{HookEnvContext, run_lifecycle_hook_checked};
 use crate::log_stream::LogLevel;
-use crate::natives::cleanup_stale_natives_dirs;
 
 impl GameProcessManager {
     /// Reconciles `running_processes` rows persisted before launcher shutdown/restart.
@@ -83,13 +82,10 @@ impl GameProcessManager {
                 "Re-attached to surviving Minecraft process across restart"
             );
 
-            let resolved_game_dir = db
-                .get_instance(&inst_id)
-                .await
-                .ok()
-                .flatten()
-                .map(|inst| resolve_game_dir(paths, &inst));
+            let inst_opt = db.get_instance(&inst_id).await.ok().flatten();
+            let resolved_game_dir = inst_opt.as_ref().map(|inst| resolve_game_dir(paths, inst));
             let exit_done = Arc::new(Notify::new());
+            let manual_stop = Arc::new(AtomicBool::new(false));
 
             self.running.insert(
                 inst_id.clone(),
@@ -100,12 +96,14 @@ impl GameProcessManager {
                     reattached: true,
                     paths: paths.clone(),
                     game_dir: resolved_game_dir.clone(),
-                    manual_stop: Arc::new(AtomicBool::new(false)),
+                    manual_stop: manual_stop.clone(),
                     exit_done: exit_done.clone(),
                 },
             );
+            let _ = self.lifecycle_tx.send(inst_id.clone());
 
             let running_map = self.running.clone();
+            let lifecycle_tx = self.lifecycle_tx.clone();
             let locks_clone = self.locks.clone();
             let db_clone = db.clone();
             let paths_clone = paths.clone();
@@ -146,19 +144,27 @@ impl GameProcessManager {
                     }
 
                     if !still_alive {
+                        let was_manual_stop = manual_stop.load(Ordering::SeqCst);
                         let _ = db_clone
                             .delete_running_process(row.pid, row.os_start_time_sec)
                             .await;
                         let inst_root = paths_clone.instances_dir.join(&inst_id);
                         if let Some(gdir) = resolved_game_dir.as_ref() {
-                            let policy = db_clone
-                                .get_instance(&inst_id)
-                                .await
-                                .ok()
-                                .flatten()
-                                .map(|i| i.post_exit_policy)
+                            let latest_inst = db_clone.get_instance(&inst_id).await.ok().flatten();
+                            let policy = latest_inst
+                                .as_ref()
+                                .map(|i| i.post_exit_policy.clone())
                                 .unwrap_or_else(|| "always".to_string());
-                            let should_run_hook = !matches!(policy.as_str(), "never" | "on_crash");
+                            let inst_name = latest_inst
+                                .as_ref()
+                                .map(|i| i.name.as_str())
+                                .unwrap_or(inst_id.as_str());
+                            let should_run_hook = match policy.as_str() {
+                                "never" | "on_crash" => false,
+                                "on_success" | "on_success_only" => !was_manual_stop,
+                                _ => true,
+                            };
+                            let exit_reason = if was_manual_stop { "killed" } else { "normal" };
                             if should_run_hook
                                 && let Some(hook) = row
                                     .post_exit_hook
@@ -168,13 +174,13 @@ impl GameProcessManager {
                             {
                                 let hctx = HookEnvContext {
                                     instance_id: &inst_id,
-                                    instance_name: &inst_id,
+                                    instance_name: inst_name,
                                     instance_root: &inst_root,
                                     game_dir: gdir,
                                     java_executable: None,
                                     java_args_joined: None,
                                     exit_code: Some(0),
-                                    exit_reason: Some("normal"),
+                                    exit_reason: Some(exit_reason),
                                 };
                                 let _ = run_lifecycle_hook_checked(
                                     "Post-Exit",
@@ -205,10 +211,23 @@ impl GameProcessManager {
                         }
                         let inst_root_clean = inst_root;
                         let _ = tokio::task::spawn_blocking(move || {
-                            cleanup_stale_natives_dirs(&inst_root_clean, None);
+                            if let Ok(entries) = std::fs::read_dir(&inst_root_clean) {
+                                for e in entries.flatten() {
+                                    let p = e.path();
+                                    if p.is_dir()
+                                        && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                                            n.starts_with("natives-")
+                                                && !n.starts_with("natives-cache-")
+                                        })
+                                    {
+                                        let _ = std::fs::remove_dir_all(p);
+                                    }
+                                }
+                            }
                         })
                         .await;
                         running_map.remove_if(&inst_id, |_, e| e.pid == pid_u32);
+                        let _ = lifecycle_tx.send(inst_id.clone());
                         exit_done.notify_waiters();
                         break;
                     }
@@ -265,11 +284,14 @@ impl GameProcessManager {
                 format!("已发送停止信号至游戏进程 (PID: {pid_u32})"),
             );
 
-            if !is_reattached
-                && tokio::time::timeout(Duration::from_secs(5), notified)
-                    .await
-                    .is_ok()
+            if tokio::time::timeout(Duration::from_secs(5), notified)
+                .await
+                .is_ok()
+                && !is_reattached
             {
+                return Ok(killed);
+            }
+            if is_reattached && !self.running.contains_key(instance_id) {
                 return Ok(killed);
             }
 
@@ -278,6 +300,7 @@ impl GameProcessManager {
                 .remove_if(instance_id, |_, e| e.pid == pid_u32)
                 .is_some();
             if removed {
+                let _ = self.lifecycle_tx.send(instance_id.to_string());
                 let _ = db
                     .delete_running_process(i64::from(pid_u32), expected_start)
                     .await;

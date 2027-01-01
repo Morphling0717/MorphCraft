@@ -21,6 +21,8 @@ struct DeviceCodeRaw {
     device_code: String,
     user_code: String,
     verification_uri: String,
+    #[serde(default)]
+    verification_uri_complete: Option<String>,
     expires_in: u32,
     #[serde(default = "default_poll_interval")]
     interval: u32,
@@ -75,17 +77,13 @@ pub async fn start_microsoft_device_code(
 
     let raw: DeviceCodeRaw = read_auth_json(resp, "解析微软设备码响应失败").await?;
 
-    let verification_uri_complete = if raw.verification_uri.contains("microsoft.com/link")
-        && !raw.verification_uri.contains("otc=")
-    {
-        format!(
-            "{}?otc={}",
-            raw.verification_uri.trim_end_matches('/'),
-            raw.user_code
-        )
-    } else {
-        raw.verification_uri.clone()
-    };
+    // Never append `?otc=` manually to `microsoft.com/link`: `login.live.com/oauth20_remoteconnect.srf`
+    // rejects tokenless GET `?otc=` queries with a spurious "first party application" error because
+    // it requires a browser POST carrying the page's anti-CSRF `PPFT` (`sFT`) flow token.
+    let verification_uri_complete = raw
+        .verification_uri_complete
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| raw.verification_uri.clone());
 
     Ok(MicrosoftDeviceCodeChallenge {
         device_code: raw.device_code,

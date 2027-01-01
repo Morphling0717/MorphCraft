@@ -1,15 +1,16 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use core_auth::{AccountClaimRegistry, CredentialVault};
 use core_db::Database;
 use core_launcher::GameProcessManager;
-use core_modplatform::BlockedDownloadRegistry;
+use core_modplatform::{BlockedDownloadRegistry, IconBackfillReport};
 use core_net::NetClient;
 use core_p2p::P2pRoomManager;
 use core_types::{
     AppSecrets, BootstrapConfig, EnvironmentSafetyReport, InstanceLockManager, ResolvedAppPaths,
-    TaskRegistry,
+    TaskRegistry, UiErrorPayload,
 };
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -17,8 +18,15 @@ use specta::Type;
 use tokio_util::sync::CancellationToken;
 use tracing_appender::non_blocking::WorkerGuard;
 
+use crate::prewarm_coordinator::PrewarmCoordinatorState;
 use crate::single_instance::SingleInstanceGuard;
 use crate::visual_assets::VisualAssetCache;
+
+pub type IconBackfillWatchResult = Result<IconBackfillReport, Box<UiErrorPayload>>;
+pub type IconBackfillInflightSlot = (
+    bool,
+    tokio::sync::watch::Receiver<Option<IconBackfillWatchResult>>,
+);
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -85,9 +93,12 @@ pub struct AppState {
     pub crash_sampler_token: StreamSubscriptionSlot,
     pub p2p_sampler_token: StreamSubscriptionSlot,
     pub pending_cli_action: Mutex<Option<PendingCliActionDto>>,
+    pub icon_backfill_inflight: Mutex<HashMap<String, IconBackfillInflightSlot>>,
+    pub icon_backfill_cooldown_ms: Mutex<HashMap<String, u64>>,
+    pub prewarm: PrewarmCoordinatorState,
     pub single_instance_fingerprint: String,
     pub single_instance_guard: SingleInstanceGuard,
-    pub _log_guard: WorkerGuard,
+    pub log_guard: Mutex<Option<WorkerGuard>>,
 }
 
 impl AppState {
@@ -131,9 +142,12 @@ impl AppState {
             crash_sampler_token: Mutex::new(None),
             p2p_sampler_token: Mutex::new(None),
             pending_cli_action: Mutex::new(None),
+            icon_backfill_inflight: Mutex::new(HashMap::new()),
+            icon_backfill_cooldown_ms: Mutex::new(HashMap::new()),
+            prewarm: PrewarmCoordinatorState::new(),
             single_instance_fingerprint: fingerprint,
             single_instance_guard,
-            _log_guard: log_guard,
+            log_guard: Mutex::new(Some(log_guard)),
         })
     }
 

@@ -1,20 +1,4 @@
-import {
-  AlertTriangle,
-  Archive,
-  ArrowUpCircle,
-  Boxes,
-  Download,
-  FolderOpen,
-  Pickaxe,
-  Play,
-  RotateCcw,
-  Settings2,
-  Square,
-  Stethoscope,
-  Terminal,
-  User,
-  Wifi,
-} from "lucide-react";
+import { Loader2, Play, RotateCcw, Square } from "lucide-react";
 
 import type {
   AccountDto_Serialize,
@@ -23,6 +7,8 @@ import type {
   P2pRoomStateDto_Serialize,
   TaskSnapshot_Serialize,
 } from "../bindings";
+import { McSpriteIcon } from "../components/mc-icons/McSpriteIcon";
+import { PlayerFaceAvatar } from "../components/mc-icons/PlayerFaceAvatar";
 import { type CharacterPoseMode, useCampStore } from "../stores/campStore";
 import { formatLoaderLabel } from "../utils/formatLabels";
 import { formatBytes, formatPlaytime } from "../utils/formatters";
@@ -31,13 +17,13 @@ interface RightHeroPedestalHudProps {
   selectedInstance: InstanceDto_Serialize | null;
   activeAccount: AccountDto_Serialize | null;
   characterName: string;
+  skinDataUrl: string | null;
   activeDownloadTask: TaskSnapshot_Serialize | null;
   activeCrashReport: CrashDiagnosisReport_Serialize | null;
   p2pRoomState: P2pRoomStateDto_Serialize;
   launching: boolean;
   diagnosing: boolean;
   geekMode: boolean;
-  taskDrawerOpen: boolean;
   onToggleTaskDrawer: () => void;
   onOpenAccounts: () => void;
   onOpenMultiplayer: () => void;
@@ -56,22 +42,22 @@ interface RightHeroPedestalHudProps {
 }
 
 const POSE_OPTIONS: Array<{ id: CharacterPoseMode; label: string }> = [
-  { id: "walk", label: "踏步" },
+  { id: "walk", label: "行走" },
   { id: "run", label: "奔跑" },
-  { id: "idle", label: "待机" },
+  { id: "idle", label: "站立" },
 ];
 
 export function RightHeroPedestalHud({
   selectedInstance,
   activeAccount,
   characterName,
+  skinDataUrl,
   activeDownloadTask,
   activeCrashReport,
   p2pRoomState,
   launching,
   diagnosing,
   geekMode,
-  taskDrawerOpen,
   onToggleTaskDrawer,
   onOpenAccounts,
   onOpenMultiplayer,
@@ -96,12 +82,12 @@ export function RightHeroPedestalHud({
 
   const accountBadge =
     activeAccount?.accountType === "microsoft"
-      ? { text: "正版", color: "#38bdf8" }
+      ? { text: "正版", bg: "#2b79a8", fg: "#ffffff" }
       : activeAccount?.accountType === "yggdrasil"
-        ? { text: "外置", color: "#a78bfa" }
+        ? { text: "外置", bg: "#6f4ea8", fg: "#ffffff" }
         : activeAccount
-          ? { text: "离线", color: "#34d399" }
-          : { text: "未登录", color: "#fbbf24" };
+          ? { text: "离线", bg: "#3c8527", fg: "#ffffff" }
+          : { text: "未登录", bg: "#8b6914", fg: "#ffffff" };
 
   const p2pActive = p2pRoomState.role !== "none";
 
@@ -124,104 +110,95 @@ export function RightHeroPedestalHud({
 
   return (
     <aside
-      className={`pointer-events-none fixed top-11 right-4 bottom-4 z-25 flex w-[312px] flex-col justify-between transition-all duration-450 ${
+      className={`pointer-events-none fixed top-11 right-4 bottom-4 z-25 flex flex-col justify-between transition-all duration-450 ${
         introPlaying ? "translate-y-2 opacity-0" : "translate-y-0 opacity-100"
       }`}
+      style={{ width: "calc(var(--mc-hero-zone-w) - 30px)" }}
       aria-label="角色皮肤预览与游戏启动台"
     >
-      {/* Top Floating Account Nameplate & Skin Pose Switcher */}
+      {/* Top Vanilla Stone Account Plaque & Pose Switcher */}
       <div
         className={
           introPlaying
-            ? "pointer-events-none space-y-2"
-            : "pointer-events-auto space-y-2"
+            ? "pointer-events-none mx-auto w-full max-w-[400px] space-y-2"
+            : "pointer-events-auto mx-auto w-full max-w-[400px] space-y-2"
         }
       >
-        <div className="mc-slab flex items-center justify-between gap-2 px-3 py-2">
+        <div className="mc-slab flex items-center justify-between gap-2 px-2.5 py-2">
           <button
             type="button"
             onClick={onOpenAccounts}
-            title="点击管理账号或切换外置登录（支持把 .png 皮肤直接拖进窗口换装）"
-            className="flex min-w-0 flex-1 items-center gap-2 text-left transition hover:brightness-110"
+            title="账号管理"
+            className="flex min-w-0 flex-1 items-center gap-2.5 text-left transition hover:brightness-95"
           >
-            <User className="h-4 w-4 shrink-0 text-[var(--mc-accent)]" />
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate text-xs font-black">
-                  {activeAccount?.username ?? characterName}
-                </span>
-                <span
-                  className="border border-black px-1 py-0.2 font-mono text-[9px] font-black text-black"
-                  style={{ backgroundColor: accountBadge.color }}
-                >
-                  {accountBadge.text}
-                </span>
-              </div>
-              <div className="truncate text-[10px] text-white/55">
-                点击切换账号 · 拖入 .png 现场换肤
-              </div>
+            <PlayerFaceAvatar skinDataUrl={skinDataUrl} size={30} />
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-xs font-black text-[#1a1a1a]">
+                {activeAccount?.username ?? characterName}
+              </span>
+              <span
+                className="shrink-0 border border-black px-1.5 py-0.5 text-[9px] font-extrabold"
+                style={{
+                  backgroundColor: accountBadge.bg,
+                  color: accountBadge.fg,
+                }}
+              >
+                {accountBadge.text}
+              </span>
             </div>
           </button>
 
           <button
             type="button"
             onClick={replayIntro}
-            title="重播第四面墙敲屏跃迁登场动画"
-            aria-label="重播登场动画"
+            title="重播开场动画"
+            aria-label="重播开场动画"
             className="mc-btn-3d flex h-7 w-7 shrink-0 items-center justify-center"
           >
-            <RotateCcw className="h-3.5 w-3.5 text-amber-300" />
+            <RotateCcw className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        {/* LittleSkin-style Pose Switcher + Drag Orbit Whisper */}
-        <div className="flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1">
-            {POSE_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setCharacterPose(opt.id)}
-                className={`mc-btn-3d px-2 py-0.5 text-[10px] font-extrabold ${
-                  characterPose === opt.id
-                    ? "!bg-[var(--mc-accent)] !text-black"
-                    : "text-white/75"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-          <span className="bg-black/45 px-2 py-0.5 text-[10px] font-semibold text-white/60">
-            可拖拽 360° 查看皮肤
-          </span>
+        {/* Vanilla Stone Pose Switcher */}
+        <div className="flex items-center gap-1">
+          {POSE_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setCharacterPose(opt.id)}
+              className={`mc-chest-chip px-2.5 py-0.5 text-[11px] font-extrabold ${
+                characterPose === opt.id ? "is-active" : ""
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* Middle Zone intentionally empty & pointer-events-none so mouse drags directly rotate the 3D WebGL PlayerObject! */}
+      {/* Middle Zone intentionally transparent & pointer-events-none so drags rotate the 3D skin */}
       <div className="pointer-events-none flex-1" />
 
-      {/* Bottom Mechanical Control Deck & Heavy Launch Lever */}
+      {/* Bottom Vanilla Stone Version Deck & Classic Green Launch Lever */}
       <div
         className={
           introPlaying
-            ? "pointer-events-none space-y-2.5"
-            : "pointer-events-auto space-y-2.5"
+            ? "pointer-events-none mx-auto w-full max-w-[400px] space-y-2.5"
+            : "pointer-events-auto mx-auto w-full max-w-[400px] space-y-2.5"
         }
       >
-        {/* Live Actor State Banners (Mining Download / Crash Scroll / Active P2P Beacon) */}
         {activeDownloadTask && (
           <button
             type="button"
             onClick={onToggleTaskDrawer}
-            className="mc-slab block w-full p-2.5 text-left transition hover:brightness-105"
+            className="mc-slab block w-full p-2.5 text-left transition hover:brightness-98"
           >
-            <div className="mb-1.5 flex items-center justify-between text-[11px] font-extrabold">
-              <span className="flex items-center gap-1.5 text-emerald-300">
-                <Pickaxe className="h-3.5 w-3.5 animate-bounce" />
+            <div className="mb-1.5 flex items-center justify-between text-[11px] font-extrabold text-[#1f1f1f]">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <McSpriteIcon name="iron_pickaxe" size={16} />
                 <span className="truncate">{activeDownloadTask.title}</span>
               </span>
-              <span className="font-mono text-[10px] text-white/75">
+              <span className="shrink-0 font-mono text-[10px] text-[#404040]">
                 {activeDownloadTask.speedBytesPerSec > 0
                   ? `${formatBytes(activeDownloadTask.speedBytesPerSec)}/s`
                   : `${Math.round(downloadPct)}%`}
@@ -233,9 +210,6 @@ export function RightHeroPedestalHud({
                 style={{ width: `${Math.max(4, downloadPct)}%` }}
               />
             </div>
-            <div className="mt-1 text-[10px] text-white/55">
-              {taskDrawerOpen ? "点击收起任务详情" : "点击展开后台任务队列"}
-            </div>
           </button>
         )}
 
@@ -243,16 +217,16 @@ export function RightHeroPedestalHud({
           <button
             type="button"
             onClick={onOpenCrashReport}
-            className="mc-btn-3d flex w-full items-center justify-between gap-2 !bg-amber-500/20 px-3 py-2 text-left text-amber-200"
+            className="mc-slab flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:brightness-98"
           >
             <div className="flex min-w-0 items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+              <McSpriteIcon name="barrier" size={18} />
               <div className="min-w-0">
-                <div className="truncate text-xs font-black">
-                  小人递来一份崩溃诊断单
+                <div className="truncate text-xs font-black text-[#8f1d1d]">
+                  游戏崩溃
                 </div>
-                <div className="truncate text-[10px] text-amber-200/75">
-                  点击查看原因与一键自愈修复
+                <div className="truncate text-[10px] font-bold text-[#555555]">
+                  查看原因
                 </div>
               </div>
             </div>
@@ -263,29 +237,28 @@ export function RightHeroPedestalHud({
           <button
             type="button"
             onClick={onOpenMultiplayer}
-            className="mc-slab flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:brightness-110"
+            className="mc-slab flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:brightness-98"
           >
             <div className="flex min-w-0 items-center gap-2">
-              <Wifi className="h-3.5 w-3.5 shrink-0 text-purple-400" />
-              <span className="truncate text-xs font-extrabold text-purple-200">
+              <McSpriteIcon name="ender_pearl" size={16} />
+              <span className="truncate text-xs font-extrabold text-[#1f1f1f]">
                 联机中 · {p2pRoomState.roomCode ?? "准备中"}
               </span>
             </div>
-            <span className="font-mono text-[10px] font-bold text-purple-300">
+            <span className="font-mono text-[10px] font-bold text-[#3c8527]">
               {Math.max(1, p2pRoomState.players.length)} 人
             </span>
           </button>
         )}
 
-        {/* Selected Version Cartridge Deck + Heavy Physical Launch Button */}
         {selectedInstance ? (
           <div className="mc-slab space-y-2.5 p-3">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <div className="truncate text-sm font-black tracking-tight text-white">
+                <div className="truncate text-sm font-black tracking-tight text-[#1a1a1a]">
                   {selectedInstance.name}
                 </div>
-                <div className="mt-0.5 truncate text-[11px] font-semibold text-white/65">
+                <div className="mt-0.5 truncate text-[11px] font-bold text-[#555555]">
                   MC {selectedInstance.mcVersion} ·{" "}
                   {formatLoaderLabel(
                     selectedInstance.primaryLoader,
@@ -295,36 +268,36 @@ export function RightHeroPedestalHud({
                 </div>
               </div>
               {selectedInstance.isRunning && (
-                <span className="shrink-0 border border-black bg-emerald-400 px-1.5 py-0.5 text-[10px] font-black text-black">
+                <span className="shrink-0 border border-[#2a641c] bg-[#3c8527] px-1.5 py-0.5 text-[10px] font-black text-white">
                   运行中
                 </span>
               )}
             </div>
 
-            {/* Quick Tactile Pixel Gear Buttons */}
-            <div className="flex flex-wrap items-center gap-1.5">
+            {/* Vanilla Stone Quick Action Buttons with Official Minecraft Pixel Icons */}
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 type="button"
                 onClick={() => onOpenMods(selectedInstance.id)}
-                className="mc-btn-3d inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold"
+                className="mc-btn-3d inline-flex items-center gap-1 px-2 py-1 text-[11px] font-extrabold whitespace-nowrap"
               >
-                <Archive className="h-3 w-3 text-amber-300" />
+                <McSpriteIcon name="chest" size={15} />
                 <span>Mod 管理</span>
               </button>
               <button
                 type="button"
                 onClick={() => onOpenComponents(selectedInstance.id)}
-                className="mc-btn-3d inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold"
+                className="mc-btn-3d inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-extrabold whitespace-nowrap"
               >
-                <Boxes className="h-3 w-3 text-cyan-300" />
+                <McSpriteIcon name="knowledge_book" size={14} />
                 <span>组件</span>
               </button>
               <button
                 type="button"
                 onClick={() => onOpenSettings(selectedInstance.id)}
-                className="mc-btn-3d inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold"
+                className="mc-btn-3d inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-extrabold whitespace-nowrap"
               >
-                <Settings2 className="h-3 w-3 text-slate-300" />
+                <McSpriteIcon name="comparator" size={14} />
                 <span>设置</span>
               </button>
               <button
@@ -332,9 +305,9 @@ export function RightHeroPedestalHud({
                 onClick={() => onOpenFolder(selectedInstance)}
                 title="打开版本文件夹"
                 aria-label="打开版本文件夹"
-                className="mc-btn-3d inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold"
+                className="mc-btn-3d inline-flex h-[26px] w-[26px] items-center justify-center"
               >
-                <FolderOpen className="h-3.5 w-3.5" />
+                <McSpriteIcon name="bundle" size={14} />
               </button>
               {selectedInstance.modpackMeta && (
                 <button
@@ -342,9 +315,9 @@ export function RightHeroPedestalHud({
                   onClick={() => onUpdateModpack(selectedInstance)}
                   title="检查整合包更新"
                   aria-label="更新整合包"
-                  className="mc-btn-3d inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold text-emerald-300"
+                  className="mc-btn-3d inline-flex h-[26px] w-[26px] items-center justify-center"
                 >
-                  <ArrowUpCircle className="h-3.5 w-3.5" />
+                  <McSpriteIcon name="emerald" size={14} />
                 </button>
               )}
               {(geekMode || selectedInstance.isRunning) && (
@@ -353,24 +326,28 @@ export function RightHeroPedestalHud({
                   onClick={() => onOpenLogs(selectedInstance.id)}
                   title="实时日志"
                   aria-label="实时日志"
-                  className="mc-btn-3d inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold"
+                  className="mc-btn-3d inline-flex h-[26px] w-[26px] items-center justify-center"
                 >
-                  <Terminal className="h-3.5 w-3.5" />
+                  <McSpriteIcon name="writable_book" size={14} />
                 </button>
               )}
               <button
                 type="button"
                 disabled={diagnosing}
                 onClick={() => onDiagnose(selectedInstance)}
-                title="诊断上次崩溃"
+                title={diagnosing ? "正在诊断崩溃日志..." : "诊断上次崩溃"}
                 aria-label="诊断上次崩溃"
-                className="mc-btn-3d inline-flex items-center justify-center px-2 py-1 text-[11px] font-bold"
+                className="mc-btn-3d inline-flex h-[26px] w-[26px] items-center justify-center disabled:opacity-70"
               >
-                <Stethoscope className="h-3.5 w-3.5" />
+                {diagnosing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1a1a1a]" />
+                ) : (
+                  <McSpriteIcon name="spyglass" size={14} />
+                )}
               </button>
             </div>
 
-            {/* Primary 6px-Lip Physical Ignition Lever */}
+            {/* Official Minecraft Green 3D Launch Button */}
             {selectedInstance.isRunning ? (
               <button
                 type="button"
@@ -387,8 +364,8 @@ export function RightHeroPedestalHud({
                 onClick={() => onInstallRuntime(selectedInstance)}
                 className="mc-btn-launch is-pending mb-1.5 flex h-12 w-full items-center justify-center gap-2 text-sm font-black tracking-wide disabled:opacity-55"
               >
-                <Download className="h-4 w-4" />
-                <span>{launching ? "正在补齐..." : "补齐运行环境"}</span>
+                <McSpriteIcon name="hopper" size={16} />
+                <span>{launching ? "下载中..." : "补全文件"}</span>
               </button>
             ) : (
               <button
@@ -400,7 +377,7 @@ export function RightHeroPedestalHud({
                   triggerLaunchLeap();
                   onLaunch(selectedInstance);
                 }}
-                className="mc-btn-launch mb-1.5 flex h-13 w-full items-center justify-center gap-2.5 text-base font-black tracking-wider disabled:opacity-55"
+                className="mc-btn-launch mb-1.5 flex h-13 w-full items-center justify-center gap-2 text-base font-black tracking-wider disabled:opacity-55"
               >
                 <Play className="h-4 w-4 fill-current" />
                 <span>
@@ -413,15 +390,16 @@ export function RightHeroPedestalHud({
           </div>
         ) : (
           <div className="mc-slab space-y-2.5 p-3.5">
-            <div className="text-xs font-bold text-white/75">
-              营地尚未安装游戏版本
+            <div className="text-xs font-extrabold text-[#404040]">
+              暂无游戏版本
             </div>
             <button
               type="button"
               onClick={onOpenNewModal}
               className="mc-btn-launch mb-1.5 flex h-12 w-full items-center justify-center gap-2 text-sm font-black"
             >
-              <span>+ 新建第一个游戏版本</span>
+              <McSpriteIcon name="crafting_table" size={18} />
+              <span>新建版本</span>
             </button>
           </div>
         )}

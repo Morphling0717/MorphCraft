@@ -1,4 +1,5 @@
 pub mod content_list;
+pub mod dir_probe;
 pub mod importer;
 pub mod scanner;
 
@@ -13,6 +14,7 @@ use crate::mutations::PendingMutationDto;
 use crate::parsers::sniffer::DroppedPathAction;
 
 pub use content_list::list_instance_content_dtos;
+pub use dir_probe::{invalidate_synced_dir_fingerprint, peek_clean_synced_dir_report};
 pub use importer::{import_local_paths_to_instance, inspect_dropped_paths_batch};
 pub use scanner::sync_instance_content;
 
@@ -72,6 +74,7 @@ pub struct InstanceContentItemDto {
     pub provided_mod_ids: Vec<String>,
     pub mixin_configs: Vec<String>,
     pub max_class_major: Option<u32>,
+    pub icon_media_key: Option<String>,
     pub icon_data_uri: Option<String>,
     pub updated_at_ms: SafeJsUint,
 }
@@ -86,13 +89,15 @@ pub struct InstanceContentListDto {
     pub total_bytes: SafeJsUint,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct InstanceSyncReport {
     pub scanned_files: u32,
     pub cache_hits: u32,
     pub newly_ingested: u32,
     pub removed_records: u32,
+    #[serde(default)]
+    pub updated_records: u32,
     pub skipped_errors: u32,
     pub hardlinked_count: u32,
     pub copied_count: u32,

@@ -24,19 +24,25 @@ pub struct InstanceSnapshotSummaryRow {
     pub pinned_blob_count: i64,
 }
 
-impl Database {
-    /// Atomically inserts a snapshot and pins all referenced CAS blobs via native FK `snapshot_blob_refs`.
-    pub async fn create_snapshot_with_refs(
-        &self,
-        snap: &InstanceSnapshotRow,
-        blob_sha256s: &[String],
-        auto_prune_limit: Option<usize>,
-    ) -> AppResult<Vec<String>> {
-        self.create_snapshot_with_refs_protected(snap, blob_sha256s, auto_prune_limit, None)
-            .await
-    }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstanceSnapshotLightSummaryRow {
+    pub id: String,
+    pub instance_id: String,
+    pub trigger_reason: String,
+    pub config_archive_path: Option<String>,
+    pub created_at: i64,
+    pub pinned_blob_count: i64,
+    pub mod_count: i64,
+    pub resourcepack_count: i64,
+    pub shaderpack_count: i64,
+    pub total_tracked_files: i64,
+    /// Only `Some(...)` for pre-v3 legacy rows (`total_tracked_files < 0`) awaiting lazy backfill.
+    pub legacy_manifest_json: Option<String>,
+}
 
-    /// Same as `create_snapshot_with_refs`, while ensuring `protected_snapshot_id` is never pruned.
+impl Database {
+    /// Atomically inserts a snapshot, pins all referenced CAS blobs via native FK `snapshot_blob_refs`,
+    /// and prunes excess automatic snapshots while ensuring `protected_snapshot_id` is never pruned.
     pub async fn create_snapshot_with_refs_protected(
         &self,
         snap: &InstanceSnapshotRow,
@@ -44,11 +50,31 @@ impl Database {
         auto_prune_limit: Option<usize>,
         protected_snapshot_id: Option<&str>,
     ) -> AppResult<Vec<String>> {
+        self.create_snapshot_with_counts_and_refs_protected(
+            snap,
+            (0, 0, 0, -1),
+            blob_sha256s,
+            auto_prune_limit,
+            protected_snapshot_id,
+        )
+        .await
+    }
+
+    pub async fn create_snapshot_with_counts_and_refs_protected(
+        &self,
+        snap: &InstanceSnapshotRow,
+        counts: (i64, i64, i64, i64),
+        blob_sha256s: &[String],
+        auto_prune_limit: Option<usize>,
+        protected_snapshot_id: Option<&str>,
+    ) -> AppResult<Vec<String>> {
+        let (mod_count, rp_count, sp_count, total_tracked) = counts;
         let mut tx = self.begin_immediate().await?;
         sqlx::query(
             "INSERT INTO instance_snapshots
-             (id, instance_id, trigger_reason, manifest_json, config_archive_path, created_at)
-             VALUES (?, ?, ?, ?, ?, ?)",
+             (id, instance_id, trigger_reason, manifest_json, config_archive_path, created_at,
+              mod_count, resourcepack_count, shaderpack_count, total_tracked_files)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&snap.id)
         .bind(&snap.instance_id)
@@ -56,6 +82,10 @@ impl Database {
         .bind(&snap.manifest_json)
         .bind(&snap.config_archive_path)
         .bind(snap.created_at)
+        .bind(mod_count)
+        .bind(rp_count)
+        .bind(sp_count)
+        .bind(total_tracked)
         .execute(&mut *tx)
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
@@ -114,6 +144,73 @@ impl Database {
         Ok(pruned_archives)
     }
 
+    /// Projects lightweight integer summary columns without reading 100 KB `manifest_json` blobs
+    /// on modern rows (`total_tracked_files >= 0`).
+    pub async fn list_instance_snapshot_light_summaries(
+        &self,
+        instance_id: &str,
+    ) -> AppResult<Vec<InstanceSnapshotLightSummaryRow>> {
+        let rows = sqlx::query(
+            "SELECT s.id, s.instance_id, s.trigger_reason, s.config_archive_path, s.created_at,
+                    s.mod_count, s.resourcepack_count, s.shaderpack_count, s.total_tracked_files,
+                    CASE WHEN s.total_tracked_files < 0 THEN s.manifest_json ELSE NULL END AS legacy_manifest_json,
+                    (SELECT COUNT(*) FROM snapshot_blob_refs r WHERE r.snapshot_id = s.id) AS pinned_blob_count
+             FROM instance_snapshots s
+             WHERE s.instance_id = ?
+             ORDER BY s.created_at DESC",
+        )
+        .bind(instance_id)
+        .fetch_all(self.read_pool())
+        .await
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| InstanceSnapshotLightSummaryRow {
+                id: r.get("id"),
+                instance_id: r.get("instance_id"),
+                trigger_reason: r.get("trigger_reason"),
+                config_archive_path: r.get("config_archive_path"),
+                created_at: r.get("created_at"),
+                pinned_blob_count: r.get("pinned_blob_count"),
+                mod_count: r.get("mod_count"),
+                resourcepack_count: r.get("resourcepack_count"),
+                shaderpack_count: r.get("shaderpack_count"),
+                total_tracked_files: r.get("total_tracked_files"),
+                legacy_manifest_json: r.get("legacy_manifest_json"),
+            })
+            .collect())
+    }
+
+    pub async fn backfill_snapshot_counts_batch(
+        &self,
+        updates: &[(String, i64, i64, i64, i64)],
+    ) -> AppResult<()> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.begin_immediate().await?;
+        for (snap_id, mods, rps, sps, total) in updates {
+            sqlx::query(
+                "UPDATE instance_snapshots
+                 SET mod_count = ?, resourcepack_count = ?, shaderpack_count = ?, total_tracked_files = ?
+                 WHERE id = ?",
+            )
+            .bind(*mods)
+            .bind(*rps)
+            .bind(*sps)
+            .bind(*total)
+            .bind(snap_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
+
     pub async fn list_instance_snapshots(
         &self,
         instance_id: &str,
@@ -127,7 +224,7 @@ impl Database {
              ORDER BY s.created_at DESC",
         )
         .bind(instance_id)
-        .fetch_all(self.pool())
+        .fetch_all(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -159,7 +256,7 @@ impl Database {
         )
         .bind(instance_id)
         .bind(snapshot_id)
-        .fetch_optional(self.pool())
+        .fetch_optional(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -199,26 +296,6 @@ impl Database {
             .await
             .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(archive.flatten())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn commit_snapshot_rollback_state(
-        &self,
-        instance_id: &str,
-        files: &[InstanceFileRow],
-        cache_rows: &[FsFileCacheRow],
-        restore_modpack_state: Option<(Option<&str>, &[OverrideBaselineRow])>,
-        restore_components: Option<(&str, &[InstanceComponentRow], bool)>,
-    ) -> AppResult<()> {
-        self.commit_snapshot_rollback_state_with_peer_sync(
-            instance_id,
-            files,
-            cache_rows,
-            restore_modpack_state,
-            restore_components,
-            Some(None),
-        )
-        .await
     }
 
     /// Commits all SQLite state changes of a Time Machine snapshot rollback atomically

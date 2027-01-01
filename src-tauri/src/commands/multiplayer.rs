@@ -2,15 +2,19 @@
 //! and 5-gate zero-trust room environment sync Tauri IPC commands.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use core_launcher::{LaunchTargetOverride, RunningInstanceInfo};
 use core_p2p::{
     CreateHostRoomReq, ExecuteP2pSyncReq, P2pNodeEndpointDto, P2pRoomRole, P2pRoomStateDto,
     P2pRuntimeStatusDto, P2pSettingsDto, P2pSyncPreviewDto, P2pSyncResultDto,
-    collect_bootstrap_nodes, get_p2p_settings, import_local_easytier_archive, save_p2p_settings,
+    collect_bootstrap_nodes, get_p2p_settings, import_local_easytier_archive, parse_room_code,
+    save_p2p_settings,
 };
 use core_types::{AppError, TaskKind, UiErrorPayload};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use specta::Type;
 use tauri::State;
 use tauri::ipc::Channel;
 
@@ -285,7 +289,7 @@ pub async fn execute_p2p_environment_sync_cmd(
     let cf_key = current_cf_api_key(&state);
     let task_node = state
         .tasks
-        .create_task("同步房主联机环境", TaskKind::P2pSync, 3, 0);
+        .create_task("同步 Mod 与配置", TaskKind::P2pSync, 3, 0);
     let procs = state.processes.clone();
 
     let res = state
@@ -306,7 +310,7 @@ pub async fn execute_p2p_environment_sync_cmd(
             "同步完成：本地复用 {} 项，镜像下载 {} 项，P2P 同步 {} 项",
             report.cas_reused_files, report.mirror_downloaded_files, report.p2p_transferred_files
         )),
-        Err(AppError::Canceled) => task_node.mark_canceled("已取消房主环境同步"),
+        Err(AppError::Canceled) => task_node.mark_canceled("已取消同步"),
         Err(err) => task_node.mark_failed(err.to_string()),
     }
     res.map_err(UiErrorPayload::from)
@@ -338,4 +342,137 @@ pub async fn launch_instance_into_p2p_room_cmd(
     launch_instance_inner(&state, &instance_id, account_id, target_override)
         .await
         .map_err(UiErrorPayload::from)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardSniffDto {
+    pub supported: bool,
+    pub room_code: Option<String>,
+}
+
+fn sniff_os_clipboard_room_code_fast() -> ClipboardSniffDto {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::DataExchange::{
+            CloseClipboard, GetClipboardData, GetClipboardSequenceNumber,
+            IsClipboardFormatAvailable, OpenClipboard,
+        };
+        use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+
+        static LAST_WIN_CLIP_SEQ: OnceLock<Mutex<(u32, Option<String>)>> = OnceLock::new();
+        let cache = LAST_WIN_CLIP_SEQ.get_or_init(|| Mutex::new((0, None)));
+
+        const CF_UNICODETEXT: u32 = 13;
+        unsafe {
+            let seq = GetClipboardSequenceNumber();
+            if seq != 0 {
+                let guard = cache.lock();
+                if guard.0 == seq {
+                    return ClipboardSniffDto {
+                        supported: true,
+                        room_code: guard.1.clone(),
+                    };
+                }
+            }
+
+            if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
+                if seq != 0 {
+                    *cache.lock() = (seq, None);
+                }
+                return ClipboardSniffDto {
+                    supported: true,
+                    room_code: None,
+                };
+            }
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return ClipboardSniffDto {
+                    supported: true,
+                    room_code: cache.lock().1.clone(),
+                };
+            }
+            let raw_text = (|| -> Option<String> {
+                let handle = GetClipboardData(CF_UNICODETEXT);
+                if handle.is_null() {
+                    return None;
+                }
+                let byte_len = GlobalSize(handle);
+                if byte_len < 2 {
+                    return None;
+                }
+                let ptr = GlobalLock(handle) as *const u16;
+                if ptr.is_null() {
+                    return None;
+                }
+                let max_units = (byte_len / 2).min(4096);
+                let slice = std::slice::from_raw_parts(ptr, max_units);
+                let nul_pos = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+                let decoded = String::from_utf16_lossy(&slice[..nul_pos]);
+                let _ = GlobalUnlock(handle);
+                Some(decoded)
+            })();
+            let _ = CloseClipboard();
+
+            let parsed_code = raw_text
+                .as_deref()
+                .and_then(|raw| parse_room_code(raw).ok().map(|p| p.canonical));
+            if seq != 0 {
+                *cache.lock() = (seq, parsed_code.clone());
+            }
+            ClipboardSniffDto {
+                supported: true,
+                room_code: parsed_code,
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+
+        let Ok(mut child) = Command::new("pbpaste")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return ClipboardSniffDto {
+                supported: false,
+                room_code: None,
+            };
+        };
+        let mut buf = Vec::with_capacity(1024);
+        if let Some(mut stdout) = child.stdout.take() {
+            let _ = stdout.by_ref().take(8192).read_to_end(&mut buf);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let text = String::from_utf8_lossy(&buf);
+        let code = parse_room_code(&text).ok().map(|p| p.canonical);
+        ClipboardSniffDto {
+            supported: true,
+            room_code: code,
+        }
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        ClipboardSniffDto {
+            supported: false,
+            room_code: None,
+        }
+    }
+}
+
+/// Privacy-preserving OS clipboard room-code detector:
+/// - Returns `supported: true` on native OS backends so the WebView NEVER falls back to
+///   `navigator.clipboard.readText()` (which would read non-room-code text into JS memory);
+/// - Uses Win32 `GetClipboardSequenceNumber()` to skip `OpenClipboard()` completely when unchanged;
+/// - Emits ONLY a validated canonical `U/NNNN-NNNN-SSSS-SSSS` Base34 mod-7 room code or `None`.
+#[tauri::command]
+pub async fn sniff_clipboard_p2p_room_code_cmd() -> ClipboardSniffDto {
+    tokio::task::spawn_blocking(sniff_os_clipboard_room_code_fast)
+        .await
+        .unwrap_or(ClipboardSniffDto {
+            supported: false,
+            room_code: None,
+        })
 }

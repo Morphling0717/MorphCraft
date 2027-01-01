@@ -150,7 +150,13 @@ pub(super) fn spawn_process_guardian(ctx: GuardianSpawnContext) {
         if let Some(af) = argfile_guard.as_ref() {
             af.wipe_now();
         }
-        let _ = fs::remove_dir_all(&natives_dir);
+        let is_reusable_natives_cache = natives_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("natives-cache-"));
+        if !is_reusable_natives_cache {
+            let _ = fs::remove_dir_all(&natives_dir);
+        }
 
         mgr.emit_system_line(
             &inst_id,
@@ -264,8 +270,10 @@ pub(super) fn spawn_process_guardian(ctx: GuardianSpawnContext) {
             _ => {}
         }
 
-        mgr.active_secrets.remove(&inst_id);
+        // Keep `mgr.active_secrets` retained per `instance_id` (overwritten on next launch)
+        // so post-crash `mclo.gs` preview/upload and diagnostic bundle exports remain Layer-1A redacted.
         mgr.running.remove_if(&inst_id, |_, e| e.pid == pid);
+        let _ = mgr.lifecycle_tx.send(inst_id.clone());
         exit_done.notify_waiters();
         info!(instance_id = %inst_id, pid, exit_code, exit_reason, "Minecraft process exited");
     });

@@ -1,8 +1,9 @@
-import { AlertTriangle, CheckCircle2, Loader2, Upload, X } from "lucide-react";
+import { Loader2, X } from "lucide-react";
 
 import type { DroppedPathInspection_Serialize } from "../bindings";
 import type { NavTab } from "../hooks/useAppSubscriptions";
 import type { GlobalImportToastState } from "../hooks/useGlobalFileDrop";
+import { McSpriteIcon } from "./mc-icons/McSpriteIcon";
 
 function formatDropActionLabel(action: string): string {
   switch (action) {
@@ -65,50 +66,57 @@ export function GlobalDropOverlay({
       dragPreviews[0]?.action === "modpackHint");
 
   const hoverTitle = blockedModalVisible
-    ? `松手导入 ${dragHoverPaths?.length ?? 0} 个文件`
+    ? `导入 ${dragHoverPaths?.length ?? 0} 个文件`
     : modpackModalOpen
-      ? "松手选择整合包"
+      ? "选择整合包"
       : isEasyTierDrop
-        ? "松手离线安装联机组件 (EasyTier)"
+        ? "安装联机组件"
         : isModpackDrop
-          ? "松手导入整合包"
-          : `松手导入 ${dragHoverPaths?.length ?? 0} 个文件`;
+          ? "导入整合包"
+          : `导入 ${dragHoverPaths?.length ?? 0} 个文件`;
 
   const hoverSubtitle = blockedModalVisible
-    ? "导入到当前手动下载列表"
-    : modpackModalOpen
-      ? "仅支持单个 .mrpack / .zip 整合包压缩文件"
-      : isEasyTierDrop
-        ? "将自动校验并部署到本地联机组件目录"
-        : isModpackDrop
-          ? "将打开整合包导入向导"
-          : `目标版本：${targetInstanceName ?? "请先新建游戏版本"}`;
+    ? "手动下载列表"
+    : modpackModalOpen || isEasyTierDrop || isModpackDrop
+      ? null
+      : `目标版本：${targetInstanceName ?? "请先新建版本"}`;
 
   return (
     <>
       {dragHoverPaths && dragHoverPaths.length > 0 && (
-        <div className="pointer-events-none fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/80 p-8 backdrop-blur-sm">
-          <div className="w-full max-w-xl rounded-3xl border-2 border-dashed border-emerald-400/75 bg-slate-900/95 p-8 text-center shadow-2xl">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-300">
-              <Upload className="h-7 w-7" />
+        <div
+          className="pointer-events-none fixed top-11 bottom-4 left-4 z-[90] flex items-center justify-center bg-black/55 p-6"
+          style={{ right: "var(--mc-hero-zone-w)" }}
+        >
+          <div className="mc-slab w-full max-w-xl p-6 text-center text-[#262626]">
+            <div className="mc-face-slot mx-auto flex h-12 w-12 items-center justify-center">
+              <McSpriteIcon name="hopper" size={26} />
             </div>
-            <h2 className="mt-4 text-lg font-bold text-white">{hoverTitle}</h2>
-            <p className="mt-1 text-xs text-emerald-300">{hoverSubtitle}</p>
+            <h2 className="mt-3 text-base font-black text-[#1a1a1a]">
+              {hoverTitle}
+            </h2>
+            {hoverSubtitle && (
+              <p className="mt-1 text-xs font-extrabold text-[#2a641c]">
+                {hoverSubtitle}
+              </p>
+            )}
             {dragPreviews.length > 0 && !isEasyTierDrop && (
-              <div className="mt-4 max-h-48 space-y-1.5 overflow-hidden text-left">
+              <div className="mt-3.5 max-h-48 space-y-1.5 overflow-hidden text-left">
                 {dragPreviews.slice(0, 5).map((p) => (
                   <div
                     key={p.sourcePath}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/90 px-3 py-2 text-xs"
+                    className="mc-chest-well flex items-center justify-between gap-2 px-3 py-1.5 text-xs"
                   >
-                    <span className="truncate font-semibold text-slate-100">{p.displayTitle}</span>
-                    <span className="shrink-0 text-[10px] text-emerald-400">
+                    <span className="truncate font-extrabold text-[#1a1a1a]">
+                      {p.displayTitle}
+                    </span>
+                    <span className="shrink-0 border border-[#2a641c] bg-[#3c8527] px-1.5 py-0.5 text-[10px] font-black text-white">
                       {formatDropActionLabel(p.action)}
                     </span>
                   </div>
                 ))}
                 {dragHoverPaths.length > 5 && (
-                  <div className="text-center text-[11px] text-slate-400">
+                  <div className="text-center text-[11px] font-bold text-[#404040]">
                     还有 {dragHoverPaths.length - 5} 个文件...
                   </div>
                 )}
@@ -120,13 +128,15 @@ export function GlobalDropOverlay({
 
       {importingOverlay && (
         <div
-          className={`fixed right-5 z-[75] flex items-center gap-2.5 rounded-2xl border border-cyan-500/40 bg-slate-900/95 px-4 py-3 text-xs text-cyan-200 shadow-2xl backdrop-blur ${
+          className={`mc-slab pointer-events-auto fixed z-[75] flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-extrabold text-[#262626] ${
             hasLogDrawer ? "bottom-[21rem]" : "bottom-5"
           }`}
+          style={{ right: "var(--mc-hero-zone-w)" }}
         >
-          <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+          <Loader2 className="h-4 w-4 animate-spin text-[#2a641c]" />
           <span>
-            正在导入 {importingOverlay.count} 个文件到「{importingOverlay.instanceName}」...
+            正在导入 {importingOverlay.count} 个文件到「
+            {importingOverlay.instanceName}」...
           </span>
         </div>
       )}
@@ -136,72 +146,87 @@ export function GlobalDropOverlay({
         (() => {
           const rep = globalImportToast.report;
           const hasErrors = rep.errorCount > 0;
-          const hasWarningsOrSkips = rep.warningCount > 0 || rep.skippedCount > 0;
+          const hasWarningsOrSkips =
+            rep.warningCount > 0 || rep.skippedCount > 0;
           const problemItems = rep.items.filter(
             (it) => it.status !== "installed" && it.status !== "queued",
           );
           return (
             <div
-              className={`fixed right-5 z-[75] w-full max-w-md rounded-2xl border bg-slate-900/95 p-4 shadow-2xl backdrop-blur ${
+              className={`mc-slab pointer-events-auto fixed z-[75] w-full max-w-md p-3.5 text-[#262626] ${
                 hasLogDrawer ? "bottom-[21rem]" : "bottom-5"
-              } ${
-                hasErrors
-                  ? "border-rose-500/45"
-                  : hasWarningsOrSkips
-                    ? "border-amber-500/45"
-                    : "border-emerald-500/40"
               }`}
+              style={{ right: "var(--mc-hero-zone-w)" }}
             >
-              <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start justify-between gap-2 border-b-2 border-[#555555] pb-2 shadow-[0_2px_0_0_#ffffff]">
                 <div
-                  className={`flex items-center gap-2 text-xs font-semibold ${
+                  className={`flex items-center gap-2 text-xs font-black ${
                     hasErrors
-                      ? "text-rose-300"
+                      ? "text-[#8f1d1d]"
                       : hasWarningsOrSkips
-                        ? "text-amber-300"
-                        : "text-emerald-300"
+                        ? "text-[#784f0d]"
+                        : "text-[#1d4d13]"
                   }`}
                 >
-                  {hasErrors || hasWarningsOrSkips ? (
-                    <AlertTriangle className="h-4 w-4 shrink-0" />
-                  ) : (
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  )}
-                  已导入到「{globalImportToast.instanceName}」
+                  <McSpriteIcon
+                    name={
+                      hasErrors
+                        ? "barrier"
+                        : hasWarningsOrSkips
+                          ? "redstone_torch"
+                          : "emerald"
+                    }
+                    size={16}
+                  />
+                  <span>已导入到「{globalImportToast.instanceName}」</span>
                 </div>
                 <button
                   type="button"
                   onClick={onDismissToast}
-                  className="text-slate-400 hover:text-slate-100"
+                  className="mc-chest-btn flex h-6 w-6 items-center justify-center"
+                  aria-label="关闭提示"
                 >
-                  <X className="h-4 w-4" />
+                  <X className="h-3.5 w-3.5" />
                 </button>
               </div>
-              <p className="mt-1.5 text-xs text-slate-300">
+
+              <p className="mt-2 text-xs font-bold text-[#262626]">
                 成功 {rep.installedCount} 项
-                {rep.queuedCount > 0 ? ` · 退出游戏后生效 ${rep.queuedCount} 项` : ""}
+                {rep.queuedCount > 0
+                  ? ` · 退出游戏后生效 ${rep.queuedCount} 项`
+                  : ""}
                 {rep.warningCount > 0 ? ` · 提示 ${rep.warningCount} 项` : ""}
                 {rep.skippedCount > 0 ? ` · 跳过 ${rep.skippedCount} 项` : ""}
                 {rep.errorCount > 0 ? ` · 失败 ${rep.errorCount} 项` : ""}
               </p>
+
               {problemItems.length > 0 && (
-                <div className="mt-2 max-h-28 space-y-1 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/80 p-2 text-[11px]">
+                <div className="mc-chest-well mc-chest-scrollbar mt-2 max-h-28 space-y-1 overflow-y-auto p-2 text-[11px]">
                   {problemItems.slice(0, 4).map((it, idx) => (
-                    <div key={`${it.sourcePath}-${idx}`} className="truncate text-slate-300">
-                      <span className="font-mono text-amber-300">{it.targetLabel}</span>：
-                      <span className="text-slate-400">{it.detail}</span>
+                    <div
+                      key={`${it.sourcePath}-${idx}`}
+                      className="truncate font-semibold text-[#1f1f1f]"
+                    >
+                      <span className="font-mono font-black text-[#784f0d]">
+                        {it.targetLabel}
+                      </span>
+                      ：<span className="text-[#404040]">{it.detail}</span>
                     </div>
                   ))}
                   {problemItems.length > 4 && (
-                    <div className="text-slate-500">还有 {problemItems.length - 4} 条提示...</div>
+                    <div className="font-bold text-[#555555]">
+                      还有 {problemItems.length - 4} 条提示...
+                    </div>
                   )}
                 </div>
               )}
+
               {rep.vanillaModWarning && (
-                <div className="mt-2 rounded-xl border border-amber-500/35 bg-amber-500/15 px-3 py-2 text-[11px] text-amber-200">
+                <div className="mt-2 border-2 border-[#784f0d] bg-[#e6d5a7] px-2.5 py-1.5 text-[11px] font-bold text-[#4a2e04]">
                   当前为原版，请先安装加载器才能使用模组。
                 </div>
               )}
+
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -209,9 +234,10 @@ export function GlobalDropOverlay({
                     onOpenModsModal(globalImportToast.instanceId);
                     onDismissToast();
                   }}
-                  className="rounded-lg bg-emerald-500/20 px-3 py-1 text-xs font-medium text-emerald-200 hover:bg-emerald-500/30"
+                  className="mc-chest-btn mc-chest-btn-primary inline-flex items-center gap-1 px-3 py-1 text-xs font-black"
                 >
-                  Mod 管理
+                  <McSpriteIcon name="chest" size={14} />
+                  <span>Mod 管理</span>
                 </button>
                 {rep.vanillaModWarning && (
                   <button
@@ -220,9 +246,10 @@ export function GlobalDropOverlay({
                       onOpenComponentsModal(globalImportToast.instanceId);
                       onDismissToast();
                     }}
-                    className="rounded-lg bg-amber-400 px-3 py-1 text-xs font-semibold text-slate-950 hover:bg-amber-300"
+                    className="mc-chest-btn mc-chest-btn-amber inline-flex items-center gap-1 px-3 py-1 text-xs font-black"
                   >
-                    安装加载器
+                    <McSpriteIcon name="knowledge_book" size={14} />
+                    <span>安装加载器</span>
                   </button>
                 )}
               </div>

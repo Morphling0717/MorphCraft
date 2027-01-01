@@ -90,9 +90,9 @@ impl SecretArgFileGuard {
         format!("@{}", dunce::simplified(&self.inner.path).display())
     }
 
-    /// Returns a pure-ASCII `@../.tmp_launch/<file>` relative CLI argument on Windows Java 9..18
-    /// when the absolute path contains non-ASCII characters (avoiding JVM C `args.c` ACP mojibake)
-    /// and `game_dir` is the standard `<instance_root>/.minecraft` child directory.
+    /// Returns a pure-ASCII `@.tmp_launch/<file>` (or `@../.tmp_launch/<file>`) relative CLI
+    /// argument on Windows Java 9..18 when the absolute path contains non-ASCII characters
+    /// (avoiding JVM C `args.c` ACP mojibake), working seamlessly even with `custom_game_dir`.
     pub fn cli_arg_for_launch(
         &self,
         instance_root: &Path,
@@ -105,11 +105,15 @@ impl SecretArgFileGuard {
         if cfg!(target_os = "windows")
             && java_major < 19
             && !abs.is_ascii()
-            && game_dir == instance_root.join(".minecraft")
             && let Some(fname) = self.inner.path.file_name().and_then(|n| n.to_str())
             && fname.is_ascii()
         {
-            return format!("@../.tmp_launch/{fname}");
+            if self.inner.path.parent() == Some(game_dir.join(".tmp_launch").as_path()) {
+                return format!("@.tmp_launch/{fname}");
+            }
+            if game_dir == instance_root.join(".minecraft") {
+                return format!("@../.tmp_launch/{fname}");
+            }
         }
         format!("@{abs}")
     }
@@ -147,14 +151,19 @@ pub fn sweep_orphaned_argfiles(instances_dir: &Path) {
         return;
     };
     for inst in inst_entries.flatten() {
-        let tmp_dir = inst.path().join(".tmp_launch");
-        if let Ok(files) = fs::read_dir(&tmp_dir) {
-            for f in files.flatten() {
-                if let Some(name) = f.file_name().to_str()
-                    && name.starts_with(ARGFILE_PREFIX)
-                    && name.ends_with(ARGFILE_SUFFIX)
-                {
-                    let _ = fs::remove_file(f.path());
+        let root = inst.path();
+        for tmp_dir in [
+            root.join(".tmp_launch"),
+            root.join(".minecraft").join(".tmp_launch"),
+        ] {
+            if let Ok(files) = fs::read_dir(&tmp_dir) {
+                for f in files.flatten() {
+                    if let Some(name) = f.file_name().to_str()
+                        && name.starts_with(ARGFILE_PREFIX)
+                        && name.ends_with(ARGFILE_SUFFIX)
+                    {
+                        let _ = fs::remove_file(f.path());
+                    }
                 }
             }
         }

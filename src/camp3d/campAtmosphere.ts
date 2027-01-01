@@ -50,7 +50,7 @@ export function createPixelChestTexture(isLid: boolean): CanvasTexture {
 
 export interface CampSkyAtmosphere {
   group: Group;
-  update: (timeSec: number, daylight: boolean) => void;
+  update: (timeSec: number, daylight: boolean, isNether?: boolean) => void;
   dispose: () => void;
 }
 
@@ -58,13 +58,18 @@ export function buildCampSkyAtmosphere(): CampSkyAtmosphere {
   const group = new Group();
   const nightSkyGroup = new Group();
   const daySkyGroup = new Group();
-  group.add(nightSkyGroup, daySkyGroup);
+  const netherSkyGroup = new Group();
+  netherSkyGroup.visible = false;
+  group.add(nightSkyGroup, daySkyGroup, netherSkyGroup);
 
   const starGeo = new BoxGeometry(0.11, 0.11, 0.11);
+  const emberGeo = new BoxGeometry(0.13, 0.13, 0.13);
   const moonGeo = new BoxGeometry(1.15, 1.15, 0.2);
   const cloudGeo = new BoxGeometry(2.6, 0.42, 1.2);
 
   const starMat = new MeshBasicMaterial({ color: 0xf8fafc });
+  const netherCrimsonMat = new MeshBasicMaterial({ color: 0xf97316 });
+  const netherPortalMat = new MeshBasicMaterial({ color: 0xc084fc });
   const moonMat = new MeshBasicMaterial({ color: 0xfef9c3 });
   const sunMat = new MeshBasicMaterial({ color: 0xfde047 });
   const cloudMat = new MeshLambertMaterial({
@@ -83,6 +88,33 @@ export function buildCampSkyAtmosphere(): CampSkyAtmosphere {
     nightSkyGroup.add(st);
     starMeshes.push(st);
   }
+
+  const netherEmbers: Array<{
+    mesh: Mesh;
+    baseX: number;
+    baseY: number;
+    speed: number;
+    phase: number;
+  }> = [];
+  for (let i = 0; i < 24; i++) {
+    const em = new Mesh(
+      emberGeo,
+      i % 4 === 0 ? netherPortalMat : netherCrimsonMat,
+    );
+    const ex = -9.2 + ((i * 2.9) % 18.8);
+    const ey = 0.2 + ((i * 1.7) % 6.2);
+    const ez = -8.2 - (i % 4) * 1.1;
+    em.position.set(ex, ey, ez);
+    netherSkyGroup.add(em);
+    netherEmbers.push({
+      mesh: em,
+      baseX: ex,
+      baseY: ey,
+      speed: 0.42 + (i % 5) * 0.14,
+      phase: i * 0.91,
+    });
+  }
+
   const moonMesh = new Mesh(moonGeo, moonMat);
   moonMesh.position.set(3.2, 6.2, -10.5);
   nightSkyGroup.add(moonMesh);
@@ -104,9 +136,22 @@ export function buildCampSkyAtmosphere(): CampSkyAtmosphere {
     cloudMeshes.push({ mesh: cl, baseX: cx });
   }
 
-  const update = (timeSec: number, daylight: boolean) => {
-    nightSkyGroup.visible = !daylight;
-    daySkyGroup.visible = daylight;
+  const update = (timeSec: number, daylight: boolean, isNether = false) => {
+    netherSkyGroup.visible = isNether;
+    nightSkyGroup.visible = !isNether && !daylight;
+    daySkyGroup.visible = !isNether && daylight;
+    if (isNether) {
+      for (let i = 0; i < netherEmbers.length; i++) {
+        const e = netherEmbers[i]!;
+        const rise = ((timeSec * e.speed + e.phase) % 3.2) / 3.2;
+        e.mesh.position.y = e.baseY + rise * 2.4;
+        e.mesh.position.x =
+          e.baseX + Math.sin(timeSec * 1.8 + e.phase) * 0.28;
+        const pulse = Math.max(0.25, 1.05 - rise * 0.75);
+        e.mesh.scale.setScalar(pulse);
+      }
+      return;
+    }
     if (!daylight) {
       for (let i = 0; i < starMeshes.length; i++) {
         const twinkle = 0.65 + Math.sin(timeSec * 2.6 + i * 1.7) * 0.35;
@@ -123,9 +168,12 @@ export function buildCampSkyAtmosphere(): CampSkyAtmosphere {
 
   const dispose = () => {
     starGeo.dispose();
+    emberGeo.dispose();
     moonGeo.dispose();
     cloudGeo.dispose();
     starMat.dispose();
+    netherCrimsonMat.dispose();
+    netherPortalMat.dispose();
     moonMat.dispose();
     sunMat.dispose();
     cloudMat.dispose();

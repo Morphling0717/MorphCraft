@@ -1,20 +1,6 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  AlertOctagon,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  FileArchive,
-  FolderOpen,
-  Loader2,
-  RefreshCw,
-  ShieldAlert,
-  Terminal,
-  Wrench,
-  X,
-  Zap,
-} from "lucide-react";
+import { ChevronDown, ChevronUp, Loader2, RefreshCw, X } from "lucide-react";
 
 import {
   commands,
@@ -25,7 +11,12 @@ import {
   type FixAction_Serialize,
   type FixExecutionResultDto_Serialize,
 } from "../bindings";
-import { normalizeCommandError, useModalEscape, useUiStore } from "../stores/uiStore";
+import {
+  normalizeCommandError,
+  useModalEscape,
+  useUiStore,
+} from "../stores/uiStore";
+import { McSpriteIcon } from "./mc-icons/McSpriteIcon";
 
 interface Props {
   report: CrashDiagnosisReport_Serialize;
@@ -33,17 +24,45 @@ interface Props {
   onOpenLogs: (instanceId: string) => void;
 }
 
-const DOMAIN_META: Record<CrashDomain, { label: string; colorClass: string }> = {
-  javaRuntime: { label: "Java", colorClass: "bg-amber-500/20 text-amber-200 border-amber-500/35" },
-  modDependency: { label: "Mod 冲突", colorClass: "bg-cyan-500/20 text-cyan-200 border-cyan-500/35" },
-  mixinBytecode: { label: "Mod 冲突", colorClass: "bg-violet-500/20 text-violet-200 border-violet-500/35" },
-  memoryAndPageFile: { label: "内存", colorClass: "bg-rose-500/20 text-rose-200 border-rose-500/35" },
-  gpuAndDriver: { label: "显卡 / 光影", colorClass: "bg-orange-500/20 text-orange-200 border-orange-500/35" },
-  configAndWorldData: { label: "配置 / 存档", colorClass: "bg-yellow-500/20 text-yellow-200 border-yellow-500/35" },
-  coreFilesAndLocks: { label: "游戏文件", colorClass: "bg-sky-500/20 text-sky-200 border-sky-500/35" },
-  authAndMultiplayer: { label: "账号 / 联机", colorClass: "bg-indigo-500/20 text-indigo-200 border-indigo-500/35" },
-  unknownFallback: { label: "其他", colorClass: "bg-slate-700/60 text-slate-200 border-slate-600/50" },
-};
+const DOMAIN_META: Record<CrashDomain, { label: string; colorClass: string }> =
+  {
+    javaRuntime: {
+      label: "Java",
+      colorClass: "border-[#784f0d] bg-[#e6d5a7] text-[#4a2e04]",
+    },
+    modDependency: {
+      label: "Mod 冲突",
+      colorClass: "border-[#1d4e89] bg-[#cbe1ea] text-[#133340]",
+    },
+    mixinBytecode: {
+      label: "Mod 冲突",
+      colorClass: "border-[#4a287d] bg-[#dfd4f2] text-[#2c1452]",
+    },
+    memoryAndPageFile: {
+      label: "内存",
+      colorClass: "border-[#6e1f1f] bg-[#ebc8c8] text-[#4a1212]",
+    },
+    gpuAndDriver: {
+      label: "显卡 / 光影",
+      colorClass: "border-[#8a450d] bg-[#efd4bd] text-[#4f2404]",
+    },
+    configAndWorldData: {
+      label: "配置 / 存档",
+      colorClass: "border-[#6e5b0d] bg-[#efe5b9] text-[#423603]",
+    },
+    coreFilesAndLocks: {
+      label: "游戏文件",
+      colorClass: "border-[#2b5b6e] bg-[#cbe1ea] text-[#133340]",
+    },
+    authAndMultiplayer: {
+      label: "账号 / 联机",
+      colorClass: "border-[#2d3c7a] bg-[#d0d7f2] text-[#16204d]",
+    },
+    unknownFallback: {
+      label: "其他",
+      colorClass: "border-[#555555] bg-[#d4d4d4] text-[#262626]",
+    },
+  };
 
 export function CrashReportModal({ report, onClose, onOpenLogs }: Props) {
   const queryClient = useQueryClient();
@@ -52,11 +71,16 @@ export function CrashReportModal({ report, onClose, onOpenLogs }: Props) {
   const setActiveCrashReport = useUiStore((s) => s.setActiveCrashReport);
 
   const [executingKey, setExecutingKey] = useState<string | null>(null);
-  const [fixResult, setFixResult] = useState<FixExecutionResultDto_Serialize | null>(null);
+  const [fixResult, setFixResult] =
+    useState<FixExecutionResultDto_Serialize | null>(null);
   const [exportingZip, setExportingZip] = useState(false);
-  const [exportResult, setExportResult] = useState<DiagnosticExportDto | null>(null);
+  const [exportResult, setExportResult] = useState<DiagnosticExportDto | null>(
+    null,
+  );
   const [rediagnosing, setRediagnosing] = useState(false);
-  const [expandedEvidence, setExpandedEvidence] = useState<Record<string, boolean>>({});
+  const [expandedEvidence, setExpandedEvidence] = useState<
+    Record<string, boolean>
+  >({});
 
   const busy = executingKey !== null || exportingZip || rediagnosing;
   useModalEscape("crash-report-modal", 80, true, !busy, onClose);
@@ -72,9 +96,15 @@ export function CrashReportModal({ report, onClose, onOpenLogs }: Props) {
       setFixResult(res);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["instances"] }),
-        queryClient.invalidateQueries({ queryKey: ["instance-content", report.instanceId] }),
-        queryClient.invalidateQueries({ queryKey: ["instance-snapshots", report.instanceId] }),
-        queryClient.invalidateQueries({ queryKey: ["instance-components", report.instanceId] }),
+        queryClient.invalidateQueries({
+          queryKey: ["instance-content", report.instanceId],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ["instance-snapshots", report.instanceId],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ["instance-components", report.instanceId],
+        }),
         queryClient.invalidateQueries({ queryKey: ["java-runtimes"] }),
         queryClient.invalidateQueries({ queryKey: ["cas-storage-stats"] }),
       ]);
@@ -118,34 +148,35 @@ export function CrashReportModal({ report, onClose, onOpenLogs }: Props) {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+    <section
+      className="mc-chest-stage mc-pixel-scope z-[80]"
       role="dialog"
       aria-modal="true"
+      aria-label={`崩溃分析 · ${report.instanceName}`}
     >
-      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-2xl border border-rose-500/40 bg-slate-900 shadow-2xl">
+      <div className="mc-chest-frame">
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 border-b border-slate-800 px-6 py-4">
-          <div className="flex items-start gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-rose-500/20 text-rose-400 ring-1 ring-rose-500/35">
-              <AlertOctagon className="h-6 w-6" />
+        <header className="mc-chest-header flex items-start justify-between gap-3 px-4 py-2.5">
+          <div className="flex min-w-0 items-start gap-2.5">
+            <div className="mc-face-slot flex h-9 w-9 shrink-0 items-center justify-center">
+              <McSpriteIcon name="redstone_torch" size={20} />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-bold text-slate-100">
+                <h2 className="text-sm font-black text-[#1a1a1a]">
                   崩溃分析 · {report.instanceName}
                 </h2>
-                <span className="rounded-md border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 font-mono text-[11px] text-rose-200">
+                <span className="border border-[#6e1f1f] bg-[#b03a3a] px-2 py-0.5 font-mono text-[11px] font-black text-white">
                   退出代码 {report.exitCode}
                 </span>
                 {report.crashedBeforeWindowReady && (
-                  <span className="rounded-md border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-200">
+                  <span className="border border-[#784f0d] bg-[#b47b1d] px-2 py-0.5 text-[11px] font-black text-white">
                     启动阶段崩溃
                   </span>
                 )}
               </div>
               {geekMode && report.collectedSources.length > 0 && (
-                <p className="mt-1 font-mono text-[11px] text-slate-500">
+                <p className="mt-0.5 truncate font-mono text-[10px] font-bold text-[#555555]">
                   日志来源：{report.collectedSources.join(" / ")}
                 </p>
               )}
@@ -156,29 +187,33 @@ export function CrashReportModal({ report, onClose, onOpenLogs }: Props) {
             disabled={busy}
             onClick={onClose}
             aria-label="关闭"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-40"
+            className="mc-chest-btn flex h-7 w-7 shrink-0 items-center justify-center"
           >
             <X className="h-4 w-4" />
           </button>
-        </div>
+        </header>
 
         {/* Body */}
-        <div className="space-y-4 overflow-y-auto p-6">
+        <div className="mc-chest-scrollbar flex-1 space-y-3.5 overflow-y-auto p-4">
           {fixResult && (
-            <div className="rounded-2xl border border-emerald-500/45 bg-emerald-500/10 p-4">
+            <div className="border-2 border-[#2a641c] bg-[#cfe6c8] p-3.5 text-[#194010]">
               <div className="flex items-start gap-2.5">
-                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <div className="text-sm font-semibold text-emerald-200">
+                <McSpriteIcon
+                  name="emerald"
+                  size={18}
+                  className="mt-0.5 shrink-0"
+                />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="text-xs font-black">
                     {fixResult.appliedSummary}
                   </div>
                   {fixResult.createdSnapshotId && (
-                    <div className="text-[11px] text-emerald-300/80">
+                    <div className="text-[11px] font-bold">
                       修改前已自动备份当前状态
                     </div>
                   )}
                   {fixResult.details.length > 0 && (
-                    <ul className="space-y-0.5 pt-1 font-mono text-[11px] text-slate-300">
+                    <ul className="space-y-0.5 pt-1 font-mono text-[11px] font-semibold">
                       {fixResult.details.map((d, idx) => (
                         <li key={idx}>• {d}</li>
                       ))}
@@ -190,12 +225,12 @@ export function CrashReportModal({ report, onClose, onOpenLogs }: Props) {
           )}
 
           {exportResult && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-cyan-500/40 bg-cyan-500/10 px-4 py-3 text-xs text-cyan-100">
-              <div className="min-w-0">
-                <div className="font-semibold">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-[#2b5b6e] bg-[#cbe1ea] px-3.5 py-2.5 text-xs text-[#133340]">
+              <div className="min-w-0 flex-1">
+                <div className="font-black">
                   错误报告已导出（已自动隐藏隐私信息）
                 </div>
-                <div className="mt-0.5 truncate font-mono text-[11px] text-cyan-300/90">
+                <div className="mt-0.5 truncate font-mono text-[11px] font-bold">
                   {exportResult.zipPath}
                 </div>
               </div>
@@ -206,71 +241,76 @@ export function CrashReportModal({ report, onClose, onOpenLogs }: Props) {
                     .openInstanceFolder(report.instanceId, null)
                     .catch((e) => showError(normalizeCommandError(e)))
                 }
-                className="flex items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/20 px-3 py-1.5 font-medium text-cyan-100 hover:bg-cyan-500/30"
+                className="mc-chest-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold"
               >
-                <FolderOpen className="h-3.5 w-3.5" /> 打开文件夹
+                <McSpriteIcon name="bundle" size={14} />
+                <span>打开文件夹</span>
               </button>
             </div>
           )}
 
           {report.issues.length > 0 ? (
-            <div className="space-y-3.5">
+            <div className="space-y-3">
               {report.issues.map((issue, idx) => {
-                const meta = DOMAIN_META[issue.domain] ?? DOMAIN_META.unknownFallback;
+                const meta =
+                  DOMAIN_META[issue.domain] ?? DOMAIN_META.unknownFallback;
                 const isPrimaryCard = idx === 0;
-                const showEvidence = expandedEvidence[issue.ruleId] ?? (geekMode && isPrimaryCard);
+                const showEvidence =
+                  expandedEvidence[issue.ruleId] ?? (geekMode && isPrimaryCard);
                 const primaryKey = `primary:${issue.ruleId}:${idx}`;
 
                 return (
                   <div
                     key={`${issue.ruleId}-${idx}`}
-                    className={`rounded-2xl border p-5 ${
-                      isPrimaryCard
-                        ? "border-emerald-500/45 bg-slate-950/90 shadow-lg"
-                        : "border-slate-800 bg-slate-950/60"
+                    className={`mc-chest-well p-4 text-[#262626] ${
+                      isPrimaryCard ? "!border-[#2a641c]" : ""
                     }`}
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        {isPrimaryCard && (
-                          <span className="rounded-md bg-emerald-500 px-2 py-0.5 text-[11px] font-bold text-slate-950">
-                            可能原因
-                          </span>
-                        )}
-                        <span
-                          className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${meta.colorClass}`}
-                        >
-                          {meta.label}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isPrimaryCard && (
+                        <span className="border border-[#1d4d13] bg-[#3c8527] px-2 py-0.5 text-[11px] font-black text-white">
+                          可能原因
                         </span>
-                        {geekMode && (
-                          <span className="font-mono text-[11px] text-slate-500">
-                            {issue.confidence}% · {issue.ruleId}
-                          </span>
-                        )}
-                      </div>
+                      )}
+                      <span
+                        className={`border px-2 py-0.5 text-[11px] font-extrabold ${meta.colorClass}`}
+                      >
+                        {meta.label}
+                      </span>
+                      {geekMode && (
+                        <span className="font-mono text-[11px] font-bold text-[#555555]">
+                          {issue.confidence}% · {issue.ruleId}
+                        </span>
+                      )}
                     </div>
 
-                    <h3 className="mt-2.5 text-base font-bold text-white">{issue.titleZh}</h3>
-                    <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                    <h3 className="mt-2 text-sm font-black text-[#1a1a1a]">
+                      {issue.titleZh}
+                    </h3>
+                    <p className="mt-1 text-xs leading-relaxed font-semibold text-[#262626]">
                       {issue.explanationZh}
                     </p>
 
-                    {/* Actionable Fix Buttons */}
-                    {(issue.primaryFix || issue.alternativeFixes.length > 0) && (
-                      <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                    {(issue.primaryFix ||
+                      issue.alternativeFixes.length > 0) && (
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
                         {issue.primaryFix && (
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() => handleExecuteFix(primaryKey, issue.primaryFix!)}
-                            className="flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 shadow-lg shadow-emerald-950/40 transition hover:bg-emerald-400 disabled:opacity-50"
+                            onClick={() =>
+                              handleExecuteFix(primaryKey, issue.primaryFix!)
+                            }
+                            className="mc-chest-btn mc-chest-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-black"
                           >
                             {executingKey === primaryKey ? (
                               <Loader2 className="h-4 w-4 animate-spin" />
                             ) : (
-                              <Zap className="h-4 w-4 fill-current" />
+                              <McSpriteIcon name="emerald" size={15} />
                             )}
-                            {issue.primaryButtonLabel ?? "尝试修复并重启"}
+                            <span>
+                              {issue.primaryButtonLabel ?? "尝试修复并重启"}
+                            </span>
                           </button>
                         )}
                         {issue.alternativeFixes.map((alt, altIdx) => {
@@ -280,24 +320,25 @@ export function CrashReportModal({ report, onClose, onOpenLogs }: Props) {
                               key={altKey}
                               type="button"
                               disabled={busy}
-                              onClick={() => handleExecuteFix(altKey, alt.action)}
-                              className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-cyan-500/45 hover:bg-slate-800 disabled:opacity-50"
+                              onClick={() =>
+                                handleExecuteFix(altKey, alt.action)
+                              }
+                              className="mc-chest-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold"
                             >
                               {executingKey === altKey ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                               ) : (
-                                <Wrench className="h-3.5 w-3.5 text-cyan-400" />
+                                <McSpriteIcon name="iron_pickaxe" size={14} />
                               )}
-                              {alt.label}
+                              <span>{alt.label}</span>
                             </button>
                           );
                         })}
                       </div>
                     )}
 
-                    {/* Collapsible Evidence Snippet */}
                     {issue.evidenceSnippet.trim() !== "" && (
-                      <div className="mt-3 border-t border-slate-800/80 pt-2.5">
+                      <div className="mt-3 border-t-2 border-[#8b8b8b] pt-2">
                         <button
                           type="button"
                           onClick={() =>
@@ -306,17 +347,19 @@ export function CrashReportModal({ report, onClose, onOpenLogs }: Props) {
                               [issue.ruleId]: !showEvidence,
                             }))
                           }
-                          className="flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-slate-200"
+                          className="flex items-center gap-1 text-[11px] font-extrabold text-[#373737] hover:text-[#111111]"
                         >
                           {showEvidence ? (
                             <ChevronUp className="h-3.5 w-3.5" />
                           ) : (
                             <ChevronDown className="h-3.5 w-3.5" />
                           )}
-                          {showEvidence ? "收起日志" : "查看相关日志"}
+                          <span>
+                            {showEvidence ? "收起日志" : "查看相关日志"}
+                          </span>
                         </button>
                         {showEvidence && (
-                          <pre className="mt-2 max-h-40 overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-rose-200/90 whitespace-pre-wrap break-all">
+                          <pre className="mc-chest-scrollbar mt-2 max-h-40 overflow-auto border-2 border-black bg-black p-3 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap text-[#ff8888]">
                             {issue.evidenceSnippet}
                           </pre>
                         )}
@@ -327,21 +370,29 @@ export function CrashReportModal({ report, onClose, onOpenLogs }: Props) {
               })}
             </div>
           ) : (
-            <div className="rounded-2xl border border-slate-800 bg-slate-950/75 p-5">
+            <div className="mc-chest-well p-4 text-[#262626]">
               <div className="flex items-start gap-3">
-                <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+                <McSpriteIcon
+                  name="spyglass"
+                  size={20}
+                  className="mt-0.5 shrink-0"
+                />
                 <div>
-                  <h3 className="text-sm font-semibold text-slate-100">未识别出具体原因</h3>
-                  <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                  <h3 className="text-sm font-black text-[#1a1a1a]">
+                    未识别出具体原因
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed font-semibold text-[#404040]">
                     可以导出错误报告，或查看并上传日志寻求帮助。
                   </p>
                   {report.fallbackSuspectKeywords.length > 0 && (
-                    <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] text-slate-500">可能相关的模组或组件：</span>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-bold text-[#404040]">
+                        可能相关的模组或组件：
+                      </span>
                       {report.fallbackSuspectKeywords.map((kw) => (
                         <span
                           key={kw}
-                          className="rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 font-mono text-[11px] text-amber-200"
+                          className="border border-[#784f0d] bg-[#e6d5a7] px-2 py-0.5 font-mono text-[11px] font-bold text-[#4a2e04]"
                         >
                           {kw}
                         </span>
@@ -355,20 +406,20 @@ export function CrashReportModal({ report, onClose, onOpenLogs }: Props) {
         </div>
 
         {/* Footer Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 px-6 py-3.5">
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-[#555555] bg-[#c6c6c6] px-4 py-2.5 shadow-[inset_0_2px_0_0_#ffffff]">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={busy}
               onClick={handleExportZip}
-              className="flex items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-3 py-2 text-xs font-medium text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-40"
+              className="mc-chest-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold"
             >
               {exportingZip ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <FileArchive className="h-3.5 w-3.5" />
+                <McSpriteIcon name="hopper" size={14} />
               )}
-              导出错误报告
+              <span>导出错误报告</span>
             </button>
             <button
               type="button"
@@ -377,31 +428,33 @@ export function CrashReportModal({ report, onClose, onOpenLogs }: Props) {
                 onOpenLogs(report.instanceId);
                 onClose();
               }}
-              className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+              className="mc-chest-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold"
             >
-              <Terminal className="h-3.5 w-3.5 text-emerald-400" />
-              查看日志
+              <McSpriteIcon name="writable_book" size={14} />
+              <span>查看日志</span>
             </button>
             <button
               type="button"
               disabled={busy}
               onClick={handleRediagnose}
-              className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+              className="mc-chest-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${rediagnosing ? "animate-spin" : ""}`} />
-              重新分析
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${rediagnosing ? "animate-spin" : ""}`}
+              />
+              <span>重新分析</span>
             </button>
           </div>
           <button
             type="button"
             disabled={busy}
             onClick={onClose}
-            className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+            className="mc-chest-btn px-4 py-1.5 text-xs font-extrabold"
           >
             关闭
           </button>
-        </div>
+        </footer>
       </div>
-    </div>
+    </section>
   );
 }

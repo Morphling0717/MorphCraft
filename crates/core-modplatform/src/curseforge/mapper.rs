@@ -131,9 +131,9 @@ pub(super) fn cf_mod_to_detail(m: CfModRaw, pref: MirrorPreference) -> CfModDeta
     let icon_url = m
         .logo
         .and_then(|l| {
-            let primary = l.url.filter(|s| !s.trim().is_empty());
-            let fallback = l.thumbnail_url.filter(|s| !s.trim().is_empty());
-            primary.or(fallback)
+            let thumb = l.thumbnail_url.filter(|s| !s.trim().is_empty());
+            let full = l.url.filter(|s| !s.trim().is_empty());
+            thumb.or(full)
         })
         .map(|s| rewrite_icon_url_for_mirror(&s, pref));
     CfModDetail {
@@ -186,6 +186,7 @@ pub(super) fn cf_mod_to_summary_dto(
         summary: detail.summary,
         zh_summary: None,
         icon_url: detail.icon_url,
+        cached_icon_media_key: None,
         downloads: SafeJsUint::new_saturating(detail.downloads),
         categories,
         loaders,

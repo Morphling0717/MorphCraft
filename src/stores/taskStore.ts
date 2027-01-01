@@ -6,8 +6,6 @@ interface TaskStoreState {
   tasks: Record<string, TaskSnapshot_Serialize>;
   taskOrder: string[];
   dismissedIds: Set<string>;
-  droppedOutOfOrderFrames: number;
-  totalFramesReceived: number;
   applyFrame: (frame: TaskBusFrame_Serialize) => void;
   markDismissedLocal: (taskId: string) => void;
 }
@@ -17,16 +15,12 @@ export const useTaskStore = create<TaskStoreState>((set) => ({
   tasks: {},
   taskOrder: [],
   dismissedIds: new Set<string>(),
-  droppedOutOfOrderFrames: 0,
-  totalFramesReceived: 0,
 
   applyFrame: (frame) =>
     set((state) => {
       // Mathematical out-of-order guard: strictly discard stale or reordered frames
       if (frame.seq <= state.lastSeq) {
-        return {
-          droppedOutOfOrderFrames: state.droppedOutOfOrderFrames + 1,
-        };
+        return state;
       }
 
       if (frame.kind === "fullSync") {
@@ -42,7 +36,6 @@ export const useTaskStore = create<TaskStoreState>((set) => ({
           lastSeq: frame.seq,
           tasks: nextTasks,
           taskOrder: nextOrder,
-          totalFramesReceived: state.totalFramesReceived + 1,
         };
       }
 
@@ -72,7 +65,6 @@ export const useTaskStore = create<TaskStoreState>((set) => ({
         tasks: nextTasks,
         taskOrder: filteredOrder,
         dismissedIds: nextDismissed,
-        totalFramesReceived: state.totalFramesReceived + 1,
       };
     }),
 

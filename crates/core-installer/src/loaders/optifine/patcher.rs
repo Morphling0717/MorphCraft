@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use core_java::{JavaRuntimeInfo, safe_join_under};
+use core_net::bmclapi_optifine_mc_version;
 use core_types::{AppError, AppResult, ResolvedAppPaths, TaskNode};
 use tokio::io::{AsyncBufReadExt, BufReader as TokioBufReader};
 use tokio::process::Command;
@@ -56,7 +57,9 @@ pub(super) async fn materialize_optifine_dual_artifacts(
         .await
         .map_err(|e| AppError::Internal(format!("解析 OptiFine 元数据线程异常: {e}")))??;
 
-    if meta.mc_version != expected_mc_version {
+    if bmclapi_optifine_mc_version(&meta.mc_version)
+        != bmclapi_optifine_mc_version(expected_mc_version)
+    {
         return Err(AppError::IncompatibleComponents {
             reason: format!(
                 "OptiFine 安装包目标版本为 Minecraft {}，与当前实例 ({expected_mc_version}) 不匹配。",

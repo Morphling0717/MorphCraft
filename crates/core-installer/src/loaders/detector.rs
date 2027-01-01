@@ -131,9 +131,14 @@ pub fn detect_local_loader_jar(jar_path: &Path) -> AppResult<DetectedLocalLoader
     // 4. OptiFine (`Config.class` / `net/optifine/Config.class` / `notch/net/optifine/Config.class`)
     if let Ok(of_meta) = parse_optifine_installer_jar(jar_path) {
         let loader_version = of_meta.full_version_id();
+        let mc_version = match of_meta.mc_version.as_str() {
+            "1.8.0" => "1.8".to_string(),
+            "1.9.0" => "1.9".to_string(),
+            _ => of_meta.mc_version,
+        };
         return Ok(DetectedLocalLoader {
             loader: LoaderKind::OptiFine,
-            mc_version: of_meta.mc_version,
+            mc_version,
             loader_version,
             is_modern_spec: false,
             optifine_buildof: of_meta.buildof,

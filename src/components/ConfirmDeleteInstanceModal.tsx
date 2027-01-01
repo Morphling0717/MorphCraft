@@ -1,7 +1,8 @@
-import { AlertTriangle, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 
 import type { InstanceDto_Serialize } from "../bindings";
 import { useModalEscape } from "../stores/uiStore";
+import { McSpriteIcon } from "./mc-icons/McSpriteIcon";
 
 interface Props {
   instance: InstanceDto_Serialize | null;
@@ -16,37 +17,51 @@ export function ConfirmDeleteInstanceModal({
   onCancel,
   onConfirm,
 }: Props) {
-  useModalEscape("confirm-delete-instance", 50, Boolean(instance), !deleting, onCancel);
+  useModalEscape(
+    "confirm-delete-instance",
+    50,
+    Boolean(instance),
+    !deleting,
+    onCancel,
+  );
 
   if (!instance) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+      className="pointer-events-auto fixed top-10 bottom-0 left-0 z-[75] flex items-center justify-center bg-black/55 p-4"
+      style={{ right: "var(--mc-hero-zone-w)" }}
       role="dialog"
       aria-modal="true"
     >
-      <div className="w-full max-w-md rounded-2xl border border-rose-500/35 bg-slate-900 p-6 shadow-2xl">
-        <div className="flex items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-400">
-            <AlertTriangle className="h-5 w-5" />
+      <div className="mc-slab w-full max-w-md p-5 text-[#262626]">
+        <div className="flex items-start gap-3 border-b-2 border-[#555555] pb-3 shadow-[0_2px_0_0_#ffffff]">
+          <div className="mc-face-slot flex h-10 w-10 shrink-0 items-center justify-center">
+            <McSpriteIcon name="lava_bucket" size={22} />
           </div>
           <div>
-            <h2 className="text-base font-semibold text-slate-100">删除版本</h2>
-            <p className="mt-1 text-xs leading-relaxed text-slate-300">
-              确定要删除 <strong>{instance.name}</strong>（MC {instance.mcVersion}）吗？
+            <h2 className="text-sm font-black text-[#1a1a1a]">删除版本</h2>
+            <p className="mt-1 text-xs leading-relaxed font-bold text-[#373737]">
+              确定要删除 <strong className="text-[#1a1a1a]">{instance.name}</strong>
+              （MC {instance.mcVersion}）吗？
             </p>
           </div>
         </div>
-        <div className="mt-4 rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-3 text-xs text-emerald-200">
-          删除前会自动备份存档到 <code className="font-mono">rescued_saves/</code>。
+
+        <div className="mc-chest-well mt-3.5 flex items-center gap-2 p-2.5 text-xs font-bold text-[#1d4d13]">
+          <McSpriteIcon name="chest" size={16} />
+          <span>
+            删除前会自动备份存档到{" "}
+            <code className="font-mono font-black">rescued_saves/</code>。
+          </span>
         </div>
-        <div className="mt-5 flex justify-end gap-2">
+
+        <div className="mt-4 flex justify-end gap-2">
           <button
             type="button"
             disabled={deleting}
             onClick={onCancel}
-            className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
+            className="mc-chest-btn px-4 py-1.5 text-xs font-extrabold"
           >
             取消
           </button>
@@ -54,10 +69,14 @@ export function ConfirmDeleteInstanceModal({
             type="button"
             disabled={deleting}
             onClick={() => onConfirm(instance)}
-            className="flex items-center gap-1.5 rounded-xl bg-rose-500 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-400 disabled:opacity-50"
+            className="mc-chest-btn mc-chest-btn-danger inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-black"
           >
-            {deleting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            确认删除
+            {deleting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <McSpriteIcon name="lava_bucket" size={14} />
+            )}
+            <span>确认删除</span>
           </button>
         </div>
       </div>

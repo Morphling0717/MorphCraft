@@ -36,11 +36,11 @@ pub fn build_forge_installer_candidates(
     coords.push(format!("{lookup_mc}-{forge_version}"));
     coords.push(format!("{lookup_mc}-{forge_version}-{lookup_mc}"));
 
-    let mut out = Vec::new();
-    if pref == MirrorPreference::SmartDomestic {
+    let mut bmcl_cands = Vec::new();
+    if pref != MirrorPreference::OfficialOnly {
         for coord in &coords {
             let enc = encode_uri_component(coord);
-            out.push(CandidateUrl {
+            bmcl_cands.push(CandidateUrl {
                 url: format!(
                     "{BMCLAPI_ROOT}/maven/net/minecraftforge/forge/{enc}/forge-{enc}-installer.jar"
                 ),
@@ -56,21 +56,32 @@ pub fn build_forge_installer_candidates(
             dl_url.push_str("&branch=");
             dl_url.push_str(&encode_uri_component(b));
         }
-        out.push(CandidateUrl {
+        bmcl_cands.push(CandidateUrl {
             url: dl_url,
             pool: UpstreamPool::Bmclapi,
         });
     }
+    let mut official_cands = Vec::new();
     for coord in &coords {
         let enc = encode_uri_component(coord);
-        out.push(CandidateUrl {
+        official_cands.push(CandidateUrl {
             url: format!(
                 "https://maven.minecraftforge.net/net/minecraftforge/forge/{enc}/forge-{enc}-installer.jar"
             ),
             pool: UpstreamPool::Official,
         });
     }
-    out
+    match pref {
+        MirrorPreference::SmartDomestic => {
+            bmcl_cands.extend(official_cands);
+            bmcl_cands
+        }
+        MirrorPreference::OfficialFirst => {
+            official_cands.extend(bmcl_cands);
+            official_cands
+        }
+        MirrorPreference::OfficialOnly => official_cands,
+    }
 }
 
 /// Builds multi-source candidates for a NeoForge installer JAR.
@@ -89,30 +100,27 @@ pub fn build_neoforge_installer_candidates(
         "https://maven.neoforged.net/releases/net/neoforged/{artifact}/{enc_ver}/{artifact}-{enc_ver}-installer.jar"
     );
     let mut cands = build_candidate_urls(&official_url, pref);
-    if pref == MirrorPreference::SmartDomestic {
-        cands.insert(
-            1.min(cands.len()),
-            CandidateUrl {
+    match pref {
+        MirrorPreference::SmartDomestic => {
+            cands.insert(
+                1.min(cands.len()),
+                CandidateUrl {
+                    url: format!(
+                        "{BMCLAPI_ROOT}/neoforge/version/{enc_ver}/download/installer.jar"
+                    ),
+                    pool: UpstreamPool::Bmclapi,
+                },
+            );
+        }
+        MirrorPreference::OfficialFirst => {
+            cands.push(CandidateUrl {
                 url: format!("{BMCLAPI_ROOT}/neoforge/version/{enc_ver}/download/installer.jar"),
                 pool: UpstreamPool::Bmclapi,
-            },
-        );
+            });
+        }
+        MirrorPreference::OfficialOnly => {}
     }
     cands
-}
-
-/// Builds BMCLAPI download candidates for an OptiFine installer under `SmartDomestic`.
-pub fn build_optifine_installer_candidates(
-    mc_version: &str,
-    of_type: &str,
-    of_patch: &str,
-) -> Vec<CandidateUrl> {
-    build_optifine_installer_candidates_with_pref(
-        mc_version,
-        of_type,
-        of_patch,
-        MirrorPreference::SmartDomestic,
-    )
 }
 
 /// Builds BMCLAPI download candidates for an OptiFine installer honoring `MirrorPreference`
@@ -142,14 +150,6 @@ pub fn build_optifine_installer_candidates_with_pref(
 
     vec![
         CandidateUrl {
-            url: redirect_endpoint.clone(),
-            pool: UpstreamPool::Bmclapi,
-        },
-        CandidateUrl {
-            url: direct_maven.clone(),
-            pool: UpstreamPool::Bmclapi,
-        },
-        CandidateUrl {
             url: redirect_endpoint,
             pool: UpstreamPool::Bmclapi,
         },
@@ -160,7 +160,8 @@ pub fn build_optifine_installer_candidates_with_pref(
     ]
 }
 
-/// Builds CurseForge REST API candidates respecting key-free domestic `MCIM` routing.
+/// Builds CurseForge REST API candidates respecting key-free domestic `MCIM` routing
+/// while never contacting third-party mirrors under `MirrorPreference::OfficialOnly`.
 pub fn build_curseforge_api_candidates(
     path_and_query: &str,
     has_api_key: bool,
@@ -180,12 +181,17 @@ pub fn build_curseforge_api_candidates(
         pool: UpstreamPool::Official,
     };
 
+    if pref == MirrorPreference::OfficialOnly {
+        return vec![official];
+    }
+
     if !has_api_key {
         return vec![mcim];
     }
 
     match pref {
         MirrorPreference::SmartDomestic => vec![mcim, official],
+        MirrorPreference::OfficialFirst => vec![official, mcim],
         MirrorPreference::OfficialOnly => vec![official],
     }
 }

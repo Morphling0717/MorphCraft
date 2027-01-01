@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -31,10 +32,11 @@ struct EncryptedEnvelope {
 ///   falling back to encrypted file envelope if OS keyring is unavailable (e.g. headless Linux).
 /// - `Portable`: `ChaCha20-Poly1305` AEAD encrypted envelope in `<data_dir>/.morphcraft.vault.enc`
 ///   so refresh tokens never sit in plaintext SQLite or JSON.
+#[derive(Clone)]
 pub struct CredentialVault {
     mode: LaunchStorageMode,
     data_dir: PathBuf,
-    file_lock: Mutex<()>,
+    file_lock: Arc<Mutex<()>>,
 }
 
 impl CredentialVault {
@@ -42,7 +44,7 @@ impl CredentialVault {
         Self {
             mode,
             data_dir,
-            file_lock: Mutex::new(()),
+            file_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -102,21 +104,33 @@ impl CredentialVault {
         self.delete_from_encrypted_file(key)
     }
 
-    /// Async-friendly `set_secret` that offloads OS keyring IPC and file-lock backoff sleeps
-    /// via `tokio::task::block_in_place` on multi-threaded Tokio runtimes while remaining safe
-    /// on single-threaded `#[tokio::test]` runtimes.
+    /// Async-friendly `set_secret` offloading OS keyring RPC, `File::sync_all()`, and retry
+    /// sleeps onto Tokio's dedicated blocking thread pool (`spawn_blocking`).
     pub async fn set_secret_async(&self, key: &str, value: &str) -> AppResult<()> {
-        run_vault_blocking(|| self.set_secret(key, value))
+        let vault = self.clone();
+        let k = key.to_string();
+        let v = Zeroizing::new(value.to_string());
+        tokio::task::spawn_blocking(move || vault.set_secret(&k, v.as_str()))
+            .await
+            .map_err(|e| AppError::Internal(format!("写入系统凭据箱线程异常: {e}")))?
     }
 
-    /// Async-friendly `get_secret` using `tokio::task::block_in_place` on multi-thread runtimes.
+    /// Async-friendly `get_secret` offloading OS keyring RPC and file decryption onto `spawn_blocking`.
     pub async fn get_secret_async(&self, key: &str) -> AppResult<Option<Zeroizing<String>>> {
-        run_vault_blocking(|| self.get_secret(key))
+        let vault = self.clone();
+        let k = key.to_string();
+        tokio::task::spawn_blocking(move || vault.get_secret(&k))
+            .await
+            .map_err(|e| AppError::Internal(format!("读取系统凭据箱线程异常: {e}")))?
     }
 
-    /// Async-friendly `delete_secret` using `tokio::task::block_in_place` on multi-thread runtimes.
+    /// Async-friendly `delete_secret` offloading OS keyring RPC and file rewrite onto `spawn_blocking`.
     pub async fn delete_secret_async(&self, key: &str) -> AppResult<()> {
-        run_vault_blocking(|| self.delete_secret(key))
+        let vault = self.clone();
+        let k = key.to_string();
+        tokio::task::spawn_blocking(move || vault.delete_secret(&k))
+            .await
+            .map_err(|e| AppError::Internal(format!("删除系统凭据箱线程异常: {e}")))?
     }
 
     fn load_or_init_cipher_key(&self) -> AppResult<Zeroizing<[u8; 32]>> {
@@ -230,19 +244,6 @@ impl CredentialVault {
             self.write_map_locked(&map)?;
         }
         Ok(())
-    }
-}
-
-fn run_vault_blocking<T, F>(op: F) -> T
-where
-    F: FnOnce() -> T,
-{
-    if tokio::runtime::Handle::try_current()
-        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
-    {
-        tokio::task::block_in_place(op)
-    } else {
-        op()
     }
 }
 

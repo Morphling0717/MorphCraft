@@ -18,7 +18,7 @@ pub use mirror::{
     MirrorPreference, NEOFORGE_FORGECDN_ROOT, TENCENT_MAVEN_MIRROR, TUNA_ADOPTIUM_MIRROR,
     UpstreamPool, bmclapi_forge_lookup_mc, bmclapi_optifine_mc_version, build_candidate_urls,
     build_curseforge_api_candidates, build_forge_installer_candidates,
-    build_neoforge_installer_candidates, build_optifine_installer_candidates,
+    build_icon_download_candidates, build_neoforge_installer_candidates,
     build_optifine_installer_candidates_with_pref, is_dns_resolved_ip_safe,
     is_lan_permitted_dns_ip_safe, is_public_ip, is_safe_public_https_url, is_safe_redirect_hop,
     prepend_mcim_candidates_for_urls, rewrite_icon_url_for_mirror,

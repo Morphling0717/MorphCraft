@@ -3,6 +3,7 @@
 
 mod guest_loop;
 mod host_loop;
+mod sync_bridge;
 mod types;
 
 use std::sync::Arc;
@@ -10,10 +11,7 @@ use std::sync::atomic::{AtomicU16, Ordering};
 
 use core_db::Database;
 use core_net::NetClient;
-use core_types::{
-    AppError, AppResult, InstanceLockManager, ResolvedAppPaths, SafeJsUint, TaskNode,
-    unix_timestamp_ms,
-};
+use core_types::{AppError, AppResult, ResolvedAppPaths, SafeJsUint, TaskNode, unix_timestamp_ms};
 use dashmap::DashSet;
 use parking_lot::RwLock;
 use tokio::sync::{Mutex as AsyncMutex, watch};
@@ -26,7 +24,7 @@ use self::host_loop::run_host_monitor_loop;
 pub use self::types::{
     CreateHostRoomReq, P2pRoomPhase, P2pRoomPlayerDto, P2pRoomRole, P2pRoomStateDto,
 };
-use self::types::{GuestSyncEndpoint, Socks5ChunkFetcher, merge_profiles_with_peers};
+use self::types::{GuestSyncEndpoint, merge_profiles_with_peers};
 use crate::lan::{DetectedLanWorld, GuestLanProxy, spawn_lan_detector};
 use crate::nodes::collect_bootstrap_nodes;
 use crate::room_code::{
@@ -36,17 +34,11 @@ use crate::runtime::{
     P2pRuntimeStatusDto, cleanup_stale_orphaned_daemons, get_runtime_status,
     prepare_easytier_runtime, resolve_ready_binaries,
 };
-use crate::scaffolding::{
-    ScaffoldingClient, ScaffoldingPlayerProfile, ScaffoldingServer, ScaffoldingServerState,
-};
-use crate::sync::{
-    ExecuteP2pSyncReq, HostFileSyncProvider, P2pSyncPreviewDto, P2pSyncResultDto, RoomSyncManifest,
-    build_host_room_manifest, execute_p2p_environment_sync, preview_p2p_environment_sync,
-    validate_room_manifest,
-};
+use crate::scaffolding::{ScaffoldingPlayerProfile, ScaffoldingServer, ScaffoldingServerState};
+use crate::sync::{HostFileSyncProvider, RoomSyncManifest, build_host_room_manifest};
 use crate::tunnel::{
     EasyTierDaemon, EasyTierRoleConfig, HostMcGate, PeerConnectionKind,
-    allocate_ephemeral_local_port, socks5_connect,
+    allocate_ephemeral_local_port,
 };
 
 const P2P_MACHINE_ID_KEY: &str = "p2p_machine_id";
@@ -203,29 +195,17 @@ impl P2pRoomManager {
             scaf_state.set_mc_lan_active_port(mc_gate.target_mc_port());
 
             let mut host_instance_name: Option<String> = None;
-            let mut sync_enabled = false;
-            if let Some(ref inst_id) = req.instance_id {
-                if let Ok(Some(inst)) = db.get_instance(inst_id).await {
-                    host_instance_name = Some(inst.name);
-                }
+            let mut deferred_manifest_inst_id: Option<String> = None;
+            if let Some(ref inst_id) = req.instance_id
+                && let Ok(Some(inst)) = db.get_instance(inst_id).await
+            {
+                host_instance_name = Some(inst.name);
                 if req.share_environment {
-                    match build_host_room_manifest(db, &self.paths, inst_id).await {
-                        Ok((manifest, allowlist, game_dir)) => {
-                            let provider = HostFileSyncProvider::new(
-                                manifest,
-                                allowlist,
-                                &game_dir,
-                                &self.paths,
-                            )?;
-                            scaf_state.set_sync_provider(Some(Arc::new(provider)));
-                            sync_enabled = true;
-                        }
-                        Err(err) => {
-                            warn!(error = %err, "Failed to build room manifest; continuing as cross-launcher LAN room");
-                        }
-                    }
+                    scaf_state.set_manifest_building(true);
+                    deferred_manifest_inst_id = Some(inst_id.clone());
                 }
             }
+            let sync_enabled = deferred_manifest_inst_id.is_some();
 
             let scaf_server = ScaffoldingServer::start(scaf_state.clone()).await?;
             let room_code = generate_room_code();
@@ -246,6 +226,58 @@ impl P2pRoomManager {
             let cli_path = daemon.cli_path().map(ToOwned::to_owned);
             let daemon_slot = Arc::new(AsyncMutex::new(Some(daemon)));
             let cancel = CancellationToken::new();
+
+            // Build `HostRoomManifest` asynchronously in background so `create_host_room` returns
+            // the room code in `< 30 ms` without waiting on multi-thousand-file modpack hashing!
+            if let Some(inst_id_bg) = deferred_manifest_inst_id {
+                let db_bg = db.clone();
+                let paths_bg = self.paths.clone();
+                let scaf_manifest_bg = scaf_state.clone();
+                let state_tx_manifest = self.state_tx.clone();
+                let cancel_manifest = cancel.clone();
+                tokio::spawn(async move {
+                    let res = tokio::select! {
+                        () = cancel_manifest.cancelled() => return,
+                        r = build_host_room_manifest(&db_bg, &paths_bg, &inst_id_bg) => r,
+                    };
+                    if cancel_manifest.is_cancelled() {
+                        return;
+                    }
+                    match res {
+                        Ok((manifest, allowlist, game_dir)) => {
+                            match HostFileSyncProvider::new(
+                                manifest,
+                                allowlist,
+                                &game_dir,
+                                &paths_bg,
+                            ) {
+                                Ok(provider) => {
+                                    scaf_manifest_bg.set_sync_provider(Some(Arc::new(provider)));
+                                }
+                                Err(err) => {
+                                    warn!(error = %err, "Failed to initialize HostFileSyncProvider");
+                                    scaf_manifest_bg.set_manifest_building(false);
+                                    state_tx_manifest.send_modify(|cur| {
+                                        cur.sync_enabled = false;
+                                        cur.peer_supports_sync = false;
+                                        cur.updated_at_ms =
+                                            SafeJsUint::new_saturating(unix_timestamp_ms());
+                                    });
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            warn!(error = %err, "Failed to build room manifest in background; continuing as LAN room");
+                            scaf_manifest_bg.set_manifest_building(false);
+                            state_tx_manifest.send_modify(|cur| {
+                                cur.sync_enabled = false;
+                                cur.peer_supports_sync = false;
+                                cur.updated_at_ms = SafeJsUint::new_saturating(unix_timestamp_ms());
+                            });
+                        }
+                    }
+                });
+            }
 
             let lan_rx = spawn_lan_detector(self.active_proxy_ports.clone(), cancel.clone());
             *self.detected_host_lan.write() = None;
@@ -525,142 +557,5 @@ impl P2pRoomManager {
             self.publish_error(P2pRoomRole::Guest, err.to_string());
         }
         setup_res
-    }
-
-    pub async fn preview_environment_sync(
-        &self,
-        db: &Database,
-        net: &NetClient,
-        cf_api_key: Option<String>,
-        target_instance_id: Option<&str>,
-    ) -> AppResult<P2pSyncPreviewDto> {
-        let manifest = self.get_or_fetch_guest_manifest().await?;
-        preview_p2p_environment_sync(
-            db,
-            &self.paths,
-            net,
-            cf_api_key,
-            &manifest,
-            target_instance_id,
-            false,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn execute_environment_sync(
-        &self,
-        db: &Database,
-        net: &NetClient,
-        locks: &InstanceLockManager,
-        cf_api_key: Option<String>,
-        req: &ExecuteP2pSyncReq,
-        is_instance_running: impl Fn(&str) -> bool,
-        task: Option<&Arc<TaskNode>>,
-    ) -> AppResult<P2pSyncResultDto> {
-        let manifest = self.get_or_fetch_guest_manifest().await?;
-        let endpoint = {
-            let guard = self.guest_sync_endpoint.read();
-            let ep = guard.as_ref().ok_or_else(|| {
-                AppError::Validation("尚未连接到支持环境同步的 MorphCraft 房主。".to_string())
-            })?;
-            GuestSyncEndpoint {
-                socks5_addr: ep.socks5_addr,
-                host_ipv4: ep.host_ipv4.clone(),
-                scaffolding_port: ep.scaffolding_port,
-            }
-        };
-        let fetcher = Arc::new(Socks5ChunkFetcher::new(endpoint));
-        execute_p2p_environment_sync(
-            db,
-            &self.paths,
-            net,
-            locks,
-            cf_api_key,
-            &manifest,
-            req,
-            fetcher,
-            is_instance_running,
-            task,
-            false,
-        )
-        .await
-    }
-
-    async fn get_or_fetch_guest_manifest(&self) -> AppResult<RoomSyncManifest> {
-        if let Some(cached) = self.cached_guest_manifest.read().clone() {
-            return Ok(cached);
-        }
-        let (socks5_addr, host_ipv4, scaffolding_port) = {
-            let guard = self.guest_sync_endpoint.read();
-            let ep = guard.as_ref().ok_or_else(|| {
-                AppError::Validation(
-                    "房主尚未就绪或不支持 MorphCraft 环境同步（跨启动器房间可直接启动游戏进服）。"
-                        .to_string(),
-                )
-            })?;
-            (ep.socks5_addr, ep.host_ipv4.clone(), ep.scaffolding_port)
-        };
-        let stream = socks5_connect(socks5_addr, &host_ipv4, scaffolding_port).await?;
-        let mut client = ScaffoldingClient::new(stream);
-        let raw = client.fetch_room_manifest_raw().await?;
-        let manifest: RoomSyncManifest = serde_json::from_slice(&raw)?;
-        validate_room_manifest(&manifest)?;
-        *self.cached_guest_manifest.write() = Some(manifest.clone());
-        Ok(manifest)
-    }
-
-    pub async fn leave_room(&self) {
-        let _lifecycle = self.lifecycle_lock.lock().await;
-        self.leave_room_locked().await;
-    }
-
-    async fn leave_room_locked(&self) {
-        if let Some(tok) = self.live_cancel.lock().take() {
-            tok.cancel();
-        }
-        let handle = self.active_room.lock().await.take();
-        if let Some(h) = handle {
-            h.cancel.cancel();
-            if let Some(proxy) = h.guest_proxy.lock().await.take() {
-                proxy.shutdown();
-            }
-            if let Some(daemon) = h.daemon.lock().await.take() {
-                daemon.shutdown().await;
-            }
-        }
-        *self.detected_host_lan.write() = None;
-        *self.active_host_gate.write() = None;
-        *self.active_scaffolding_state.write() = None;
-        *self.cached_guest_manifest.write() = None;
-        *self.guest_sync_endpoint.write() = None;
-        self.manual_host_port.store(0, Ordering::Release);
-        self.publish_state(P2pRoomStateDto::idle());
-    }
-
-    /// Synchronous shutdown hook invoked on `tauri::RunEvent::Exit`.
-    pub fn shutdown_blocking(&self) {
-        if let Some(tok) = self.live_cancel.lock().take() {
-            tok.cancel();
-        }
-        if let Ok(mut guard) = self.active_room.try_lock()
-            && let Some(h) = guard.take()
-        {
-            h.cancel.cancel();
-            if let Ok(mut dguard) = h.daemon.try_lock()
-                && let Some(mut daemon) = dguard.take()
-            {
-                daemon.shutdown_blocking_cleanup();
-            }
-        }
-        let _ = cleanup_stale_orphaned_daemons(&self.paths);
-    }
-
-    fn publish_error(&self, role: P2pRoomRole, message: String) {
-        let mut st = self.get_state();
-        st.role = role;
-        st.phase = P2pRoomPhase::Error;
-        st.error_message = Some(message);
-        self.publish_state(st);
     }
 }

@@ -203,7 +203,7 @@ export function useGlobalFileDrop({
         ) {
           const accId = activeAccountIdRef.current;
           void commands
-            .setAccountLocalSkinCmd(accId, firstPath, false)
+            .setAccountLocalSkinCmd(accId, firstPath, null)
             .then(async () => {
               if (!active) return;
               await queryClient.invalidateQueries({

@@ -44,7 +44,7 @@ impl Database {
             "SELECT pid, os_start_time_sec, instance_id, started_at, last_accounted_at, latest_log_path, post_exit_hook
              FROM running_processes",
         )
-        .fetch_all(self.pool())
+        .fetch_all(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 

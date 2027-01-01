@@ -106,17 +106,27 @@ async fn accumulator_rollback_and_stall_speed_decay_prevent_inflated_or_frozen_m
     );
     node.preallocate_subtasks(vec![(0, "big.jar".to_string(), 500_000)]);
 
-    // Simulate 200 KiB downloaded on Mirror A before failing mid-stream
+    // Simulate 200 KiB downloaded on Mirror A before failing mid-stream (uncommitted Drop auto-rolls back!)
     {
         let mut acc = StreamByteAccumulator::new(&node, Some(0));
         acc.add(100 * 1024);
         acc.add(80 * 1024);
         acc.add(20 * 1024); // pending
-        acc.rollback();
+        // Dropped without calling `acc.flush()` / `acc.finish()`!
     }
     let snap = node.snapshot(true);
     assert_eq!(snap.completed_bytes.get(), 0);
     assert_eq!(snap.subtasks[0].completed_bytes.get(), 0);
+
+    // Dynamic `add_total_bytes` or `completed_bytes > raw_total_bytes` must NEVER freeze speed at 0 B/s!
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    node.add_bytes(600_000); // exceeds initial 500_000 total_bytes!
+    let overflow_snap = node.snapshot(false);
+    assert!(
+        overflow_snap.speed_bytes_per_sec.get() > 0,
+        "download speed must remain > 0 even when total_bytes dynamically clamps to completed_bytes"
+    );
+    node.rollback_bytes(600_000);
 
     // Simulate high-speed burst followed by complete network stall: speed must decay to 0
     tokio::time::sleep(Duration::from_millis(60)).await;

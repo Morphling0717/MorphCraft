@@ -13,7 +13,10 @@ use crate::linker::{
     rename_preserving_case_only_change, unlink_cas_entry,
 };
 use crate::parsers::sniffer::strip_disabled_suffix;
-use crate::sync::{ContentDomain, disk_path_for_instance_file, is_managed_filename};
+use crate::sync::{
+    ContentDomain, disk_path_for_instance_file, invalidate_synced_dir_fingerprint,
+    is_managed_filename,
+};
 
 use super::config_archive::{
     commit_staged_config_dirs_atomically, stage_config_archive_for_rollback,
@@ -234,6 +237,7 @@ pub async fn rollback_instance_snapshot(
         peer_sync_restore,
     )
     .await?;
+    invalidate_synced_dir_fingerprint(&fresh_inst.id);
 
     if components_changed {
         let lock_file = paths

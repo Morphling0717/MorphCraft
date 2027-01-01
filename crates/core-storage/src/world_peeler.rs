@@ -12,6 +12,8 @@ use zip::ZipArchive;
 use crate::fs_fingerprint::system_time_to_ms;
 use crate::linker::{atomic_rename_with_backoff, mark_staging_dir_hidden, unseal_file_writable};
 use crate::parsers::lenient_zip::decode_zip_name_bytes;
+use crate::world_nbt::parse_level_dat_summary;
+pub use crate::world_nbt::{compute_and_persist_world_save_sizes, list_instance_saves_cached};
 
 /// Hard upper bound for a single extracted world archive (16 GiB) to block Zip-Bomb attacks.
 const MAX_WORLD_EXTRACT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
@@ -62,8 +64,13 @@ pub struct WorldArchivePeelPlan {
 #[serde(rename_all = "camelCase")]
 pub struct WorldSaveSummaryDto {
     pub folder_name: String,
+    pub display_name: String,
     pub path: String,
     pub has_level_dat: bool,
+    pub icon_media_key: Option<String>,
+    pub game_mode: Option<String>,
+    pub mc_version_name: Option<String>,
+    pub hardcore: bool,
     pub modified_at_ms: SafeJsUint,
     pub size_bytes: SafeJsUint,
 }
@@ -354,7 +361,7 @@ pub fn copy_world_folder_to_saves(
     })
 }
 
-/// Lists existing singleplayer worlds in `<game_dir>/saves/` (read-only).
+/// Lists existing singleplayer worlds in `<game_dir>/saves/` (standalone synchronous version).
 pub fn list_instance_saves(saves_dir: &Path) -> Vec<WorldSaveSummaryDto> {
     let Ok(entries) = fs::read_dir(saves_dir) else {
         return Vec::new();
@@ -365,24 +372,47 @@ pub fn list_instance_saves(saves_dir: &Path) -> Vec<WorldSaveSummaryDto> {
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if !meta.is_dir() {
+        if !meta.is_dir() || meta.file_type().is_symlink() {
             continue;
         }
         let folder_name = entry.file_name().to_string_lossy().to_string();
-        let has_level_dat = path.join("level.dat").is_file();
-        let modified_ms = path
-            .join("level.dat")
-            .metadata()
-            .or_else(|_| fs::metadata(&path))
-            .and_then(|m| m.modified())
+        let level_dat = path.join("level.dat");
+        let level_old = path.join("level.dat_old");
+        let active_level = if level_dat.is_file() {
+            Some(level_dat)
+        } else if level_old.is_file() {
+            Some(level_old)
+        } else {
+            None
+        };
+        let has_level_dat = active_level.is_some();
+        let nbt = active_level
+            .as_deref()
+            .and_then(parse_level_dat_summary)
+            .unwrap_or_default();
+        let modified_ms = active_level
+            .as_deref()
+            .and_then(|p| fs::metadata(p).ok())
+            .or_else(|| fs::metadata(&path).ok())
+            .and_then(|m| m.modified().ok())
             .map(system_time_to_ms)
+            .or(nbt.last_played_ms)
             .unwrap_or(0)
             .max(0) as u64;
         let size_bytes = compute_dir_size_bounded(&path, 5_000);
+        let display_name = nbt
+            .level_name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| folder_name.clone());
         out.push(WorldSaveSummaryDto {
             folder_name,
+            display_name,
             path: dunce::simplified(&path).display().to_string(),
             has_level_dat,
+            icon_media_key: None,
+            game_mode: nbt.game_mode_label,
+            mc_version_name: nbt.mc_version_name,
+            hardcore: nbt.hardcore,
             modified_at_ms: SafeJsUint::new_saturating(modified_ms),
             size_bytes: SafeJsUint::new_saturating(size_bytes),
         });
@@ -460,7 +490,7 @@ fn copy_dir_no_symlinks(src: &Path, dst: &Path) -> AppResult<()> {
     Ok(())
 }
 
-fn compute_dir_size_bounded(dir: &Path, max_files: usize) -> u64 {
+pub(crate) fn compute_dir_size_bounded(dir: &Path, max_files: usize) -> u64 {
     let mut stack = vec![dir.to_path_buf()];
     let mut total = 0u64;
     let mut seen = 0usize;

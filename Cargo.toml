@@ -15,8 +15,9 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0-beta.1"
+version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Morphling0717/MorphCraft"
 authors = ["MorphCraft Contributors"]
@@ -26,6 +27,7 @@ large_futures = "warn"
 
 [profile.release]
 opt-level = 3
+lto = "thin"
 codegen-units = 16
 strip = "symbols"
 
@@ -84,6 +86,7 @@ rand = "0.8"
 keyring = { version = "3.6", default-features = false, features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
 
 # Archives, text encodings & OS probes
+png = "0.18"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1.1"
 tar = "0.4"
@@ -106,4 +109,4 @@ directories = "6"
 dunce = "1"
 fs4 = "0.13"
 tempfile = "3"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

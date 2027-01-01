@@ -114,16 +114,15 @@ async fn install_local_loader_jar_inner(
             .await
             .map_err(|e| AppError::Internal(format!("离线安装包嗅探线程异常: {e}")))??;
 
-    let (updated_inst_opt, lock_guard) = state
-        .instance_locks
-        .scope_owner(Uuid::now_v7(), async {
+    let (updated_inst_opt, lock_guard) =
+        Box::pin(state.instance_locks.scope_owner(Uuid::now_v7(), async {
             let lock = state
                 .instance_locks
                 .try_acquire(instance_id, "正在安装离线模组加载器")?;
             if state.processes.is_running(instance_id) {
                 return Err(AppError::InstanceBusy {
                     instance_id: instance_id.to_string(),
-                    reason: "游戏正在运行中，请先停止游戏再修改组件栈".to_string(),
+                    reason: "游戏正在运行中，请先停止游戏再修改组件".to_string(),
                 });
             }
 
@@ -207,7 +206,7 @@ async fn install_local_loader_jar_inner(
                     Err(err)
                 }
             }
-        })
+        }))
         .await?;
 
     if let Some(updated_inst) = updated_inst_opt {

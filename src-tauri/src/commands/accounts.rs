@@ -114,6 +114,13 @@ pub async fn delete_account(
         .delete_account(&account_id)
         .await
         .map_err(UiErrorPayload::from)?;
+    state.visuals.skin_avatars.invalidate(&account_id);
+    let aid_purge = account_id.clone();
+    let paths_purge = state.paths.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::visual_assets::skin_avatar::purge_all_account_skin_files(&aid_purge, &paths_purge);
+    })
+    .await;
     for key in [
         format!("ms_tokens:{account_id}"),
         format!("ygg_tokens:{account_id}"),
@@ -161,6 +168,18 @@ pub async fn delete_yggdrasil_server(
         .map_err(UiErrorPayload::from)
 }
 
+async fn invalidate_relogged_account_skin(state: &AppState, account_id: &str) {
+    state.visuals.skin_avatars.invalidate(account_id);
+    if let Ok(Some(acc)) = state.db.get_account(account_id).await {
+        let paths = state.paths.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ =
+                crate::visual_assets::skin_avatar::clear_account_remote_skin_cache(&acc, &paths);
+        })
+        .await;
+    }
+}
+
 #[tauri::command]
 pub async fn login_yggdrasil(
     state: State<'_, Arc<AppState>>,
@@ -168,7 +187,7 @@ pub async fn login_yggdrasil(
     identifier: String,
     password: String,
 ) -> Result<YggdrasilLoginResult, UiErrorPayload> {
-    authenticate_yggdrasil(
+    let res = authenticate_yggdrasil(
         &state.net,
         &state.db,
         &state.vault,
@@ -177,7 +196,11 @@ pub async fn login_yggdrasil(
         &password,
     )
     .await
-    .map_err(UiErrorPayload::from)
+    .map_err(UiErrorPayload::from)?;
+    if let YggdrasilLoginResult::Authenticated { ref account_id, .. } = res {
+        invalidate_relogged_account_skin(&state, account_id).await;
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -187,7 +210,7 @@ pub async fn select_yggdrasil_profile(
     profile_id: String,
     profile_name: String,
 ) -> Result<YggdrasilLoginResult, UiErrorPayload> {
-    complete_yggdrasil_profile_selection(
+    let res = complete_yggdrasil_profile_selection(
         &state.net,
         &state.db,
         &state.vault,
@@ -196,7 +219,11 @@ pub async fn select_yggdrasil_profile(
         &profile_name,
     )
     .await
-    .map_err(UiErrorPayload::from)
+    .map_err(UiErrorPayload::from)?;
+    if let YggdrasilLoginResult::Authenticated { ref account_id, .. } = res {
+        invalidate_relogged_account_skin(&state, account_id).await;
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -286,6 +313,7 @@ pub async fn complete_microsoft_login(
 
     state.finish_ms_login_attempt(attempt_seq);
     let row = result.map_err(UiErrorPayload::from)?;
+    invalidate_relogged_account_skin(&state, &row.id).await;
 
     Ok(AccountDto::from(row))
 }

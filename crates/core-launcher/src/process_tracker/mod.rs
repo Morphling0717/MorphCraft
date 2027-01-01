@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::{Notify, broadcast};
+use zeroize::Zeroizing;
 
 use crate::args::LaunchTargetOverride;
 use crate::crash_analyzer::types::CrashDiagnosisReport;
@@ -39,10 +40,16 @@ pub struct GameProcessManager {
     pub(super) log_seq: Arc<DashMap<String, Arc<AtomicU64>>>,
     pub(super) crash_tx: broadcast::Sender<CrashDiagnosisReport>,
     pub(super) latest_crashes: Arc<DashMap<String, CrashDiagnosisReport>>,
-    pub(super) active_secrets: Arc<DashMap<String, Vec<String>>>,
+    /// Retains the active or most recent session tokens per `instance_id` (wrapped in `Zeroizing`
+    /// and overwritten on next launch) so post-crash `mclo.gs` uploads & diagnostic ZIP exports
+    /// still receive Layer 1A exact token redaction after the game process exits.
+    pub(super) active_secrets: Arc<DashMap<String, Vec<Zeroizing<String>>>>,
     /// Remembers `(account_id, target_override)` from the latest launch of each instance so
     /// H1 token refresh & crash-fix auto-relaunch preserve the exact account & quick-play target.
     pub(super) last_launch_context: Arc<DashMap<String, (String, Option<LaunchTargetOverride>)>>,
+    /// Broadcasts `instance_id` on process start, exit, or reconciliation so frontend queries
+    /// invalidate immediately without 3-second polling.
+    pub(super) lifecycle_tx: broadcast::Sender<String>,
     pub(super) locks: InstanceLockManager,
 }
 
@@ -71,6 +78,7 @@ impl GameProcessManager {
     pub fn with_locks(locks: InstanceLockManager) -> Self {
         let (log_tx, _) = broadcast::channel(512);
         let (crash_tx, _) = broadcast::channel(64);
+        let (lifecycle_tx, _) = broadcast::channel(128);
         Self {
             running: Arc::new(DashMap::new()),
             log_tx,
@@ -80,8 +88,13 @@ impl GameProcessManager {
             latest_crashes: Arc::new(DashMap::new()),
             active_secrets: Arc::new(DashMap::new()),
             last_launch_context: Arc::new(DashMap::new()),
+            lifecycle_tx,
             locks,
         }
+    }
+
+    pub fn subscribe_lifecycle(&self) -> broadcast::Receiver<String> {
+        self.lifecycle_tx.subscribe()
     }
 
     pub fn last_launch_context(
@@ -125,7 +138,7 @@ impl GameProcessManager {
     pub fn active_secret_tokens(&self, instance_id: &str) -> Vec<String> {
         self.active_secrets
             .get(instance_id)
-            .map(|r| r.clone())
+            .map(|r| r.iter().map(|z| z.as_str().to_string()).collect())
             .unwrap_or_default()
     }
 
@@ -140,9 +153,32 @@ impl GameProcessManager {
             .unwrap_or_default()
     }
 
+    pub fn recent_logs_since(&self, instance_id: &str, after_seq_id: u64) -> Vec<GameLogLine> {
+        self.log_ring
+            .get(instance_id)
+            .map(|buf| {
+                buf.lock()
+                    .iter()
+                    .filter(|line| line.seq_id.get() > after_seq_id)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn clear_instance_logs(&self, instance_id: &str) {
         self.log_ring.remove(instance_id);
         self.latest_crashes.remove(instance_id);
+    }
+
+    /// Completely purges all retained in-memory state when an instance is deleted.
+    pub fn purge_deleted_instance_state(&self, instance_id: &str) {
+        self.log_ring.remove(instance_id);
+        self.log_seq.remove(instance_id);
+        self.latest_crashes.remove(instance_id);
+        self.active_secrets.remove(instance_id);
+        self.last_launch_context.remove(instance_id);
+        let _ = self.lifecycle_tx.send(instance_id.to_string());
     }
 
     pub fn list_running(&self) -> Vec<RunningInstanceInfo> {

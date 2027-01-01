@@ -280,9 +280,7 @@ pub(super) fn commit_staged_config_dirs_atomically(
                 }
                 return Err(err);
             }
-            if live_is_real_dir {
-                swapped_backups.push((live_dir, old_dir, true));
-            }
+            swapped_backups.push((live_dir, old_dir, true));
             touched_any = true;
         }
         Ok(())

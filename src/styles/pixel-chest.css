@@ -1,0 +1,409 @@
+/* Authentic Vanilla Minecraft Chest GUI Palette (sampled from official generic_54.png / tabs.png / widgets.png) */
+
+@keyframes mc-chest-unfold {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.mc-chest-stage {
+  position: fixed;
+  top: 44px;
+  bottom: 16px;
+  left: 16px;
+  right: var(--mc-hero-zone-w);
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+  color: #404040;
+  color-scheme: light;
+  animation: mc-chest-unfold 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Creative-Inventory Protruding Top Ear-Tabs (#8B8B8B unselected / #C6C6C6 selected) */
+.mc-chest-ear-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  padding-left: 8px;
+  padding-right: 8px;
+  margin-bottom: -2px;
+  position: relative;
+  z-index: 4;
+}
+
+.mc-chest-ear-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 0;
+  background-color: #8b8b8b;
+  color: #262626;
+  border: 2px solid #000000;
+  box-shadow:
+    inset 2px 2px 0 0 #b5b5b5,
+    inset -2px 0 0 0 #555555;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background-color 90ms ease;
+}
+
+.mc-chest-ear-tab:hover:not(.is-active) {
+  background-color: #9e9e9e;
+  color: #141414;
+}
+
+.mc-chest-ear-tab.is-active {
+  padding-top: 9px;
+  padding-bottom: 10px;
+  margin-bottom: -3px;
+  background-color: #c6c6c6;
+  color: #1f1f1f;
+  border-bottom-color: #c6c6c6;
+  box-shadow:
+    inset 3px 3px 0 0 #ffffff,
+    inset -3px 0 0 0 #555555;
+}
+
+/* Main Vanilla Chest Frame (#C6C6C6 + #FFFFFF top-left / #555555 bottom-right + #000000 outline) */
+.mc-chest-frame {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 0;
+  background-color: #c6c6c6;
+  color: #404040;
+  border: 2px solid #000000;
+  box-shadow:
+    inset 3px 3px 0 0 #ffffff,
+    inset -3px -3px 0 0 #555555,
+    0 10px 0 0 rgba(0, 0, 0, 0.45),
+    0 22px 44px rgba(0, 0, 0, 0.56);
+  overflow: hidden;
+}
+
+.mc-chest-header {
+  border-bottom: 2px solid #555555;
+  box-shadow: 0 2px 0 0 #ffffff;
+  background-color: #c6c6c6;
+}
+
+/* Slot Matrix Compartment (sits flush inside #C6C6C6 just like generic_54.png) */
+.mc-chest-compartment {
+  border-radius: 0;
+  background-color: #c6c6c6;
+  transition: background-color 100ms ease, box-shadow 100ms ease;
+}
+
+.mc-chest-compartment.is-drop-over {
+  background-color: #b7cfb3;
+  box-shadow: inset 0 0 0 2px #3c8527;
+}
+
+/* Recessed light stone card inside #C6C6C6 (Inspector plaques & banners) */
+.mc-chest-well {
+  border-radius: 0;
+  background-color: #b4b4b4;
+  border: 2px solid #555555;
+  box-shadow:
+    inset 2px 2px 0 0 #8b8b8b,
+    inset -2px -2px 0 0 #e8e8e8;
+  color: #262626;
+}
+
+/* Vanilla EditBox Search / Text Input */
+.mc-chest-input {
+  border-radius: 0;
+  background-color: #242424;
+  color: #ffffff;
+  border: 2px solid #373737;
+  box-shadow:
+    inset 2px 2px 0 0 #000000,
+    1px 1px 0 0 #ffffff;
+}
+
+.mc-chest-input:focus-within {
+  border-color: #000000;
+  box-shadow:
+    inset 2px 2px 0 0 #000000,
+    0 0 0 2px #ffffff;
+}
+
+/* Collapsible Disabled Section Bar */
+.mc-chest-divider-bar {
+  border-radius: 0;
+  background-color: #b4b4b4;
+  color: #373737;
+  border: 2px solid #555555;
+  box-shadow:
+    inset 2px 2px 0 0 #e4e4e4,
+    inset -2px -2px 0 0 #7a7a7a;
+  transition: background-color 90ms ease, box-shadow 90ms ease;
+}
+
+.mc-chest-divider-bar:hover {
+  background-color: #bdbdbd;
+  color: #1f1f1f;
+}
+
+.mc-chest-divider-bar.is-drop-over {
+  background-color: #d8c796;
+  border-color: #000000;
+  box-shadow: inset 0 0 0 2px #b45309;
+}
+
+/* 1x1 Pure Square Vanilla Minecraft Inventory Slot (#8B8B8B + #373737 top-left + #FFFFFF bottom-right) */
+.mc-chest-slot {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 0;
+  background-color: #8b8b8b;
+  border: none;
+  box-shadow:
+    inset 2px 2px 0 0 #373737,
+    inset -2px -2px 0 0 #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  user-select: none;
+}
+
+.mc-chest-slot.is-empty {
+  background-color: #8b8b8b;
+}
+
+.mc-chest-slot.is-filled {
+  cursor: pointer;
+}
+
+.mc-chest-slot.is-filled:hover::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  background-color: rgba(255, 255, 255, 0.48);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.mc-chest-slot .mc-slot-visual {
+  position: relative;
+  z-index: 2;
+}
+
+.mc-chest-slot.is-pinned {
+  z-index: 3;
+  background-color: #9da89c;
+  box-shadow:
+    inset 0 0 0 2px #000000,
+    inset 0 0 0 4px #ffffff;
+}
+
+.mc-chest-slot.is-dormant {
+  background-color: #767676;
+  box-shadow:
+    inset 2px 2px 0 0 #303030,
+    inset -2px -2px 0 0 #d6d6d6;
+}
+
+.mc-chest-slot.is-dormant .mc-slot-visual {
+  filter: grayscale(0.75) opacity(0.66);
+  transition: filter 90ms ease;
+}
+
+.mc-chest-slot.is-dormant:hover .mc-slot-visual,
+.mc-chest-slot.is-dormant.is-pinned .mc-slot-visual {
+  filter: grayscale(0.2) opacity(0.95);
+}
+
+.mc-chest-slot.is-grab-source {
+  opacity: 0.35;
+}
+
+/* Vanilla Stone Push Buttons (widgets.png authentic bevel & hover tint) */
+.mc-chest-btn {
+  position: relative;
+  border-radius: 0;
+  background-color: #8b8b8b;
+  color: #ffffff;
+  text-shadow: 1px 1px 0 #3f3f3f;
+  border: 2px solid #000000;
+  box-shadow:
+    inset 2px 2px 0 0 #c6c6c6,
+    inset -2px -2px 0 0 #555555;
+  cursor: pointer;
+  transition: background-color 80ms ease, transform 60ms ease;
+}
+
+.mc-chest-btn:hover:not(:disabled) {
+  background-color: #7e88bf;
+  color: #ffffa0;
+  box-shadow:
+    inset 2px 2px 0 0 #aeb8f0,
+    inset -2px -2px 0 0 #4f5785;
+}
+
+.mc-chest-btn:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow:
+    inset 2px 2px 0 0 #555555,
+    inset -2px -2px 0 0 #b5b5b5;
+}
+
+.mc-chest-btn:disabled {
+  background-color: #6b6b6b;
+  color: #b0b0b0;
+  text-shadow: none;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.mc-chest-btn-primary {
+  background-color: #3c8527;
+  color: #ffffff;
+  text-shadow: 1px 1px 0 #1d4d13;
+  box-shadow:
+    inset 2px 2px 0 0 #6cc349,
+    inset -2px -2px 0 0 #2a641c;
+}
+
+.mc-chest-btn-primary:hover:not(:disabled) {
+  background-color: #4a9d32;
+  color: #ffffff;
+  box-shadow:
+    inset 2px 2px 0 0 #82da5e,
+    inset -2px -2px 0 0 #2e6e1e;
+}
+
+.mc-chest-btn-danger {
+  background-color: #b03a3a;
+  color: #ffffff;
+  text-shadow: 1px 1px 0 #4a1212;
+  box-shadow:
+    inset 2px 2px 0 0 #db6b6b,
+    inset -2px -2px 0 0 #6e1f1f;
+}
+
+.mc-chest-btn-danger:hover:not(:disabled),
+.mc-chest-btn-danger.is-drop-over {
+  background-color: #c94444;
+  color: #ffffff;
+  box-shadow:
+    inset 2px 2px 0 0 #f28a8a,
+    inset -2px -2px 0 0 #7f1d1d,
+    0 0 0 2px #ffffff;
+}
+
+.mc-chest-btn-amber {
+  background-color: #b47b1d;
+  color: #ffffff;
+  text-shadow: 1px 1px 0 #543606;
+  box-shadow:
+    inset 2px 2px 0 0 #e5b24c,
+    inset -2px -2px 0 0 #784f0d;
+}
+
+.mc-chest-btn-amber:hover:not(:disabled),
+.mc-chest-btn-amber.is-drop-over {
+  background-color: #c98b24;
+  color: #ffffff;
+  box-shadow:
+    inset 2px 2px 0 0 #f3c669,
+    inset -2px -2px 0 0 #87590e,
+    0 0 0 2px #ffffff;
+}
+
+/* Light Filter Chips inside #C6C6C6 */
+.mc-chest-chip {
+  border-radius: 0;
+  background-color: #a8a8a8;
+  color: #373737;
+  border: 2px solid #555555;
+  box-shadow:
+    inset 2px 2px 0 0 #dbdbdb,
+    inset -2px -2px 0 0 #7a7a7a;
+  cursor: pointer;
+}
+
+.mc-chest-chip:hover:not(.is-active) {
+  background-color: #b8b8b8;
+  color: #1a1a1a;
+}
+
+.mc-chest-chip.is-active {
+  background-color: #5e5e5e;
+  color: #ffffff;
+  border-color: #000000;
+  box-shadow:
+    inset 2px 2px 0 0 #373737,
+    inset -2px -2px 0 0 #8b8b8b;
+}
+
+/* Authentic Vanilla Minecraft Obsidian-Purple Double-Frame Tooltip */
+.mc-enchanted-tooltip {
+  border-radius: 0;
+  background-color: rgba(16, 0, 16, 0.95);
+  border: 2px solid #08000c;
+  box-shadow:
+    inset 0 0 0 2px #5000ff,
+    inset 0 0 0 3px #28007f,
+    0 10px 24px rgba(0, 0, 0, 0.65);
+}
+
+/* Right-Side Detail Column integrated seamlessly into #C6C6C6 Chest */
+.mc-lectern-desk {
+  border-radius: 0;
+  background-color: #c6c6c6;
+  border-left: 2px solid #555555;
+  box-shadow: inset 2px 0 0 0 #ffffff;
+  color: #404040;
+}
+
+/* Vanilla Creative Inventory Scrollbar (#8B8B8B track + #C6C6C6 raised thumb) */
+.mc-chest-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #8b8b8b #b4b4b4;
+}
+
+.mc-chest-scrollbar::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+
+.mc-chest-scrollbar::-webkit-scrollbar-track {
+  background: #8b8b8b;
+  box-shadow:
+    inset 2px 2px 0 0 #373737,
+    inset -2px -2px 0 0 #ffffff;
+}
+
+.mc-chest-scrollbar::-webkit-scrollbar-thumb {
+  background: #c6c6c6;
+  border: 1px solid #000000;
+  box-shadow:
+    inset 2px 2px 0 0 #ffffff,
+    inset -2px -2px 0 0 #555555;
+}
+
+.mc-chest-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #d4d4d4;
+}
+
+/* Bottom 5-Second Undo Delete Strip */
+.mc-chest-undo-bar {
+  background-color: #c2b0b0;
+  border-top: 2px solid #555555;
+  box-shadow: inset 0 2px 0 0 #eadbdb;
+  color: #3a1212;
+}

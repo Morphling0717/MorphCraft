@@ -15,13 +15,16 @@ async fn migrates_17_tables_fk_indexes_bidirectional_fks_and_restrict_guards() {
     let health = db.health_check().await.expect("health");
     assert_eq!(health.journal_mode.to_ascii_lowercase(), "wal");
     assert!(health.foreign_keys_enabled);
-    assert_eq!(health.table_count, 17);
+    assert_eq!(health.table_count, 18);
 
     for idx_name in [
         "idx_cas_blob_uris_blob",
         "idx_instance_snapshots_inst_created",
         "idx_install_jobs_instance",
         "idx_pending_mutations_instance",
+        "idx_install_jobs_state_updated",
+        "idx_cas_blobs_icon_sha1",
+        "idx_instance_files_blob_link",
     ] {
         let exists: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
@@ -141,7 +144,7 @@ async fn connects_and_migrates_when_path_contains_hash_and_cjk_chars() {
         .await
         .expect("must open SQLite file with # and CJK without URI truncation");
     let health = db.health_check().await.expect("health");
-    assert_eq!(health.table_count, 17);
+    assert_eq!(health.table_count, 18);
     assert!(db_file.is_file(), "db.sqlite must exist at exact path");
 }
 
@@ -325,4 +328,97 @@ async fn account_default_flag_survives_refresh_and_missing_id_and_restricts_serv
             .await,
         Err(AppError::Validation(_))
     ));
+}
+
+#[tokio::test]
+async fn read_pool_never_stalls_behind_active_write_transaction_and_single_pass_stats_match() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db =
+        Database::connect_and_migrate(&dir.path().join("db.sqlite"), &dir.path().join("backups"))
+            .await
+            .expect("migrate");
+
+    let sha_a = "1".repeat(64);
+    let sha_b = "2".repeat(64);
+    for (sha, size) in [(&sha_a, 1000i64), (&sha_b, 2500i64)] {
+        db.upsert_cas_blob(&CasBlobRow {
+            sha256: sha.clone(),
+            sha1: "f".repeat(40),
+            murmur2_fingerprint: None,
+            file_size: size,
+            resource_type: "mod".to_string(),
+            mod_id: None,
+            mod_name: None,
+            mod_version: None,
+            loader_flags: None,
+            provided_mod_ids_json: None,
+            mixin_configs_json: None,
+            max_class_major: None,
+            icon_sha1: None,
+            upstream_source: None,
+            upstream_project_id: None,
+            upstream_file_id: None,
+            created_at: 100,
+        })
+        .await
+        .unwrap();
+    }
+
+    sqlx::query("INSERT INTO instances (id, name, mc_version, created_at) VALUES ('i_a', 'A', '1.21.4', 1), ('i_b', 'B', '1.21.4', 2)")
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    db.upsert_instance_file(&InstanceFileRow {
+        instance_id: "i_a".to_string(),
+        relative_path: "mods/a.jar".to_string(),
+        blob_sha256: sha_a.clone(),
+        link_mode: "hardlink".to_string(),
+        enabled: true,
+        origin: "user".to_string(),
+        version_locked: false,
+        updated_at: 1,
+    })
+    .await
+    .unwrap();
+    db.upsert_instance_file(&InstanceFileRow {
+        instance_id: "i_b".to_string(),
+        relative_path: "mods/a.jar".to_string(),
+        blob_sha256: sha_a.clone(),
+        link_mode: "hardlink".to_string(),
+        enabled: true,
+        origin: "user".to_string(),
+        version_locked: false,
+        updated_at: 1,
+    })
+    .await
+    .unwrap();
+
+    // Hold an active `BEGIN IMMEDIATE` write lock on `write_pool` while `read_pool` runs UI queries!
+    let mut active_write_tx = db.begin_immediate().await.expect("begin_immediate");
+    sqlx::query(
+        "INSERT INTO app_settings (key, value_json, updated_at) VALUES ('in_tx', 'true', 1)",
+    )
+    .execute(&mut *active_write_tx)
+    .await
+    .unwrap();
+
+    let stats = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        db.get_cas_storage_stats(),
+    )
+    .await
+    .expect("read_pool must never block behind write_pool BEGIN IMMEDIATE")
+    .expect("stats ok");
+
+    assert_eq!(stats.unique_blobs, 2);
+    assert_eq!(stats.physical_bytes, 3500);
+    assert_eq!(stats.instance_links_count, 2);
+    assert_eq!(stats.logical_instance_bytes, 2000);
+    assert_eq!(stats.hardlinked_files_count, 2);
+    assert_eq!(stats.saved_bytes, 1000);
+    assert_eq!(stats.unreferenced_blobs_count, 1);
+    assert_eq!(stats.unreferenced_bytes, 2500);
+
+    active_write_tx.rollback().await.unwrap();
 }

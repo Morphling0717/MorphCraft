@@ -44,20 +44,3 @@ export function formatDateTime(ms: number): string {
     return String(ms);
   }
 }
-
-export function formatRelativeTime(ms: number): string {
-  if (!ms) return "—";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diffSec < 60) return "刚刚";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
-  if (diffSec < 86400 * 30) return `${Math.floor(diffSec / 86400)} 天前`;
-  return formatDateTime(ms);
-}
-
-export function formatDownloadCount(count: number): string {
-  if (!Number.isFinite(count) || count <= 0) return "0";
-  if (count >= 100_000_000) return `${(count / 100_000_000).toFixed(1)} 亿`;
-  if (count >= 10_000) return `${(count / 10_000).toFixed(1)} 万`;
-  return String(Math.floor(count));
-}

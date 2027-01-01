@@ -6,8 +6,8 @@ use core_db::Database;
 use core_launcher::{GameProcessManager, cleanup_registered_shortcuts, resolve_game_dir};
 use core_modplatform::BlockedDownloadRegistry;
 use core_storage::{
-    disk_path_for_instance_file, remove_dir_all_preserving_cas_readonly, unlink_cas_entry,
-    unseal_file_writable,
+    disk_path_for_instance_file, invalidate_synced_dir_fingerprint,
+    remove_dir_all_preserving_cas_readonly, unlink_cas_entry, unseal_file_writable,
 };
 use core_types::{AppError, AppResult, InstanceLockManager, ResolvedAppPaths, unix_timestamp_ms};
 use uuid::Uuid;
@@ -184,40 +184,18 @@ pub(crate) async fn delete_instance_inner(
 
             cleanup_registered_shortcuts(inst.registered_shortcuts_json.as_deref());
             db.delete_instance(&id_owned).await?;
-            processes.clear_instance_logs(&id_owned);
+            invalidate_synced_dir_fingerprint(&id_owned);
+            processes.purge_deleted_instance_state(&id_owned);
             Ok(())
         })
         .await
 }
 
-pub(super) async fn open_instance_folder_inner(
-    state: &Arc<AppState>,
-    instance_id: &str,
-    subfolder: Option<&str>,
-) -> AppResult<String> {
-    let inst = state
-        .db
-        .get_instance(instance_id)
-        .await?
-        .ok_or_else(|| AppError::Validation(format!("找不到实例 {instance_id}")))?;
+pub(crate) fn open_directory_in_shell(target: &Path) -> AppResult<String> {
+    fs::create_dir_all(target)
+        .map_err(|e| AppError::io(format!("创建目录 {}", target.display()), e))?;
 
-    let game_dir = resolve_game_dir(&state.paths, &inst);
-    let target = match subfolder.map(str::trim).filter(|s| !s.is_empty()) {
-        None => game_dir,
-        Some(sub) => {
-            if !ALLOWED_INSTANCE_SUBFOLDERS.contains(&sub) {
-                return Err(AppError::Validation(format!(
-                    "安全拦截：不允许直接打开非白名单目录 “{sub}”。"
-                )));
-            }
-            game_dir.join(sub)
-        }
-    };
-
-    fs::create_dir_all(&target)
-        .map_err(|e| AppError::io(format!("创建实例目录 {}", target.display()), e))?;
-
-    let clean_target = dunce::simplified(&target).to_path_buf();
+    let clean_target = dunce::simplified(target).to_path_buf();
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -272,6 +250,35 @@ pub(super) async fn open_instance_folder_inner(
     }
 
     Ok(clean_target.display().to_string())
+}
+
+pub(super) async fn open_instance_folder_inner(
+    state: &Arc<AppState>,
+    instance_id: &str,
+    subfolder: Option<&str>,
+) -> AppResult<String> {
+    let inst = state
+        .db
+        .get_instance(instance_id)
+        .await?
+        .ok_or_else(|| AppError::Validation(format!("找不到实例 {instance_id}")))?;
+
+    let game_dir = resolve_game_dir(&state.paths, &inst);
+    let target = match subfolder.map(str::trim).filter(|s| !s.is_empty()) {
+        None => game_dir,
+        Some(sub) => {
+            if !ALLOWED_INSTANCE_SUBFOLDERS.contains(&sub) {
+                return Err(AppError::Validation(format!(
+                    "安全拦截：不允许直接打开非白名单目录 “{sub}”。"
+                )));
+            }
+            game_dir.join(sub)
+        }
+    };
+
+    tokio::task::spawn_blocking(move || open_directory_in_shell(&target))
+        .await
+        .map_err(|e| AppError::Internal(format!("打开实例目录线程异常: {e}")))?
 }
 
 #[cfg(test)]

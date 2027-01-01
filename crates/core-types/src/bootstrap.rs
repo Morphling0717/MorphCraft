@@ -33,11 +33,40 @@ pub enum ProxyMode {
     Custom,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NetworkProxyConfig {
     pub mode: ProxyMode,
     pub url: Option<String>,
+}
+
+fn redact_proxy_url_credentials(raw: &str) -> String {
+    if let Some((scheme, after_scheme)) = raw.split_once("://") {
+        let authority_end = after_scheme
+            .find(['/', '?', '#'])
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..authority_end];
+        if let Some(at_pos) = authority.rfind('@') {
+            return format!("{scheme}://[REDACTED]@{}", &after_scheme[at_pos + 1..]);
+        }
+        return raw.to_string();
+    }
+    let authority_end = raw.find(['/', '?', '#']).unwrap_or(raw.len());
+    let authority = &raw[..authority_end];
+    if let Some(at_pos) = authority.rfind('@') {
+        return format!("[REDACTED]@{}", &raw[at_pos + 1..]);
+    }
+    raw.to_string()
+}
+
+impl std::fmt::Debug for NetworkProxyConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let masked_url = self.url.as_deref().map(redact_proxy_url_credentials);
+        f.debug_struct("NetworkProxyConfig")
+            .field("mode", &self.mode)
+            .field("url", &masked_url)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -431,5 +460,14 @@ mod tests {
         );
         assert!(resolved.data_dir.ends_with("custom_rel_data"));
         assert!(resolved.data_dir.starts_with(temp.path()));
+
+        let proxy_with_creds = NetworkProxyConfig {
+            mode: ProxyMode::Custom,
+            url: Some("socks5://proxy_user:superSecret123@127.0.0.1:1080".to_string()),
+        };
+        let proxy_dbg = format!("{proxy_with_creds:?}");
+        assert!(proxy_dbg.contains("socks5://[REDACTED]@127.0.0.1:1080"));
+        assert!(!proxy_dbg.contains("proxy_user"));
+        assert!(!proxy_dbg.contains("superSecret123"));
     }
 }

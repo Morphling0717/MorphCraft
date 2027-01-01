@@ -91,28 +91,25 @@ export function FirstLaunchInitModal({
       <div className="mc-slab w-full max-w-md p-5">
         <div className="mb-1 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <span
-              className="inline-block h-2.5 w-2.5 shrink-0"
-              style={{ backgroundColor: "var(--mc-accent)" }}
-            />
-            <h1 className="text-base font-black tracking-wide text-[#f5f3ed]">
-              首次启动初始化
+            <span className="inline-block h-2.5 w-2.5 shrink-0 border border-black bg-[#3c8527]" />
+            <h1 className="text-base font-black tracking-wide text-[#1f1f1f]">
+              首次启动准备中
             </h1>
           </div>
           {running && (
-            <span className="font-mono text-xs font-bold text-amber-300">
+            <span className="font-mono text-xs font-bold text-[#3c8527]">
               {progressPct}%
             </span>
           )}
         </div>
 
-        <p className="mb-4 text-xs leading-relaxed text-white/70">
-          正在准备官方界面方块与默认皮肤资源（约 0.5 MB，仅首次启动执行一次）
+        <p className="mb-4 text-xs leading-relaxed text-[#404040]">
+          正在下载基础界面材质（约 0.5 MB）
         </p>
 
         {errorMsg ? (
           <div className="space-y-3">
-            <div className="mc-slab-inset border-rose-500/40 px-3 py-2.5 text-xs leading-relaxed text-rose-300">
+            <div className="border-2 border-[#7f1d1d] bg-[#e6c4c4] px-3 py-2.5 text-xs leading-relaxed font-bold text-[#5a1414]">
               {errorMsg}
             </div>
             <div className="flex justify-end">
@@ -128,16 +125,13 @@ export function FirstLaunchInitModal({
           </div>
         ) : (
           <div className="space-y-2">
-            <div className="mc-slab-inset h-4 w-full overflow-hidden p-0.5">
+            <div className="mc-xp-bar !h-4">
               <div
-                className="h-full transition-[width] duration-150"
-                style={{
-                  width: `${progressPct}%`,
-                  backgroundColor: "var(--mc-accent)",
-                }}
+                className="mc-xp-bar-fill"
+                style={{ width: `${progressPct}%` }}
               />
             </div>
-            <div className="flex items-center justify-between font-mono text-[11px] text-white/55">
+            <div className="flex items-center justify-between font-mono text-[11px] font-bold text-[#404040]">
               <span>
                 {completedBytes > 0
                   ? `${formatBytes(completedBytes)} / ${formatBytes(totalBytes)}`

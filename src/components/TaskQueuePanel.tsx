@@ -1,4 +1,4 @@
-import { Activity, Loader2, Pause, Play, Square } from "lucide-react";
+import { Loader2, Pause, Play, Square } from "lucide-react";
 
 import { commands } from "../bindings";
 import { useTaskStore } from "../stores/taskStore";
@@ -32,17 +32,16 @@ export function TaskQueuePanel() {
   const taskOrder = useTaskStore((s) => s.taskOrder);
   const markDismissedLocal = useTaskStore((s) => s.markDismissedLocal);
 
-  if (taskOrder.length === 0) return null;
+  if (taskOrder.length === 0) {
+    return (
+      <div className="mc-chest-well px-3 py-5 text-center text-xs font-bold text-[#404040]">
+        当前没有进行中的任务
+      </div>
+    );
+  }
 
   return (
-    <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
-      <div className="flex items-center justify-between text-xs text-slate-400">
-        <span className="flex items-center gap-1.5 font-semibold text-slate-200">
-          <Activity className="h-4 w-4 text-cyan-400" />
-          下载与任务
-        </span>
-      </div>
-
+    <div className="mc-chest-scrollbar max-h-[58vh] space-y-2 overflow-y-auto pr-0.5">
       {taskOrder.map((id) => {
         const task = tasks[id];
         if (!task) return null;
@@ -58,25 +57,40 @@ export function TaskQueuePanel() {
         const isPaused = task.status === "paused";
         const isCanceling = task.status === "canceling";
         const isTerminal =
-          task.status === "completed" || task.status === "failed" || task.status === "canceled";
+          task.status === "completed" ||
+          task.status === "failed" ||
+          task.status === "canceled";
+
+        const badgeClass =
+          task.status === "completed"
+            ? "border-[#1d4d13] bg-[#3c8527] text-white"
+            : task.status === "failed" || task.status === "canceled"
+              ? "border-[#6e1f1f] bg-[#b03a3a] text-white"
+              : task.status === "paused" || task.status === "canceling"
+                ? "border-[#784f0d] bg-[#b47b1d] text-white"
+                : "border-[#555555] bg-[#c6c6c6] text-[#262626]";
 
         return (
           <div
             key={task.taskId}
-            className="rounded-xl border border-slate-800 bg-slate-950/70 p-4"
+            className="mc-chest-well space-y-2 p-2.5 text-[#262626]"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-                  <span>{task.title}</span>
-                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs font-black text-[#1a1a1a]">
+                  <span className="truncate">{task.title}</span>
+                  <span
+                    className={`shrink-0 border px-1.5 py-0.5 text-[10px] font-extrabold ${badgeClass}`}
+                  >
                     {formatTaskStatusLabel(task.status)}
                   </span>
                 </div>
-                <p className="mt-0.5 text-xs text-slate-400">{task.message}</p>
+                <p className="mt-0.5 truncate text-[11px] font-semibold text-[#404040]">
+                  {task.message}
+                </p>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1">
                 {isRunning && (
                   <button
                     type="button"
@@ -85,9 +99,9 @@ export function TaskQueuePanel() {
                         .pauseTask(task.taskId)
                         .catch((e) => showError(normalizeCommandError(e)))
                     }
-                    className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs"
+                    className="mc-chest-btn inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-extrabold"
                   >
-                    <Pause className="h-3.5 w-3.5" /> 暂停
+                    <Pause className="h-3 w-3" /> 暂停
                   </button>
                 )}
                 {isPaused && (
@@ -98,9 +112,9 @@ export function TaskQueuePanel() {
                         .resumeTask(task.taskId)
                         .catch((e) => showError(normalizeCommandError(e)))
                     }
-                    className="flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs text-emerald-200"
+                    className="mc-chest-btn mc-chest-btn-primary inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-extrabold"
                   >
-                    <Play className="h-3.5 w-3.5" /> 继续
+                    <Play className="h-3 w-3" /> 继续
                   </button>
                 )}
                 {!isTerminal && (
@@ -112,12 +126,12 @@ export function TaskQueuePanel() {
                         .cancelTask(task.taskId)
                         .catch((e) => showError(normalizeCommandError(e)))
                     }
-                    className="flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-xs text-rose-200 disabled:opacity-45"
+                    className="mc-chest-btn mc-chest-btn-danger inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-extrabold"
                   >
                     {isCanceling ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3 w-3 animate-spin" />
                     ) : (
-                      <Square className="h-3.5 w-3.5" />
+                      <Square className="h-3 w-3" />
                     )}
                     {isCanceling ? "正在取消..." : "取消"}
                   </button>
@@ -133,7 +147,7 @@ export function TaskQueuePanel() {
                         showError(normalizeCommandError(err));
                       }
                     }}
-                    className="rounded-lg border border-slate-800 px-2 py-1 text-xs text-slate-400 hover:text-slate-100"
+                    className="mc-chest-btn px-2 py-0.5 text-[11px] font-extrabold"
                   >
                     清除
                   </button>
@@ -141,18 +155,21 @@ export function TaskQueuePanel() {
               </div>
             </div>
 
-            <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+            <div className="mc-xp-bar">
               <div
-                className={`h-full transition-[width] duration-75 ${
-                  task.status === "failed" || task.status === "canceled"
-                    ? "bg-rose-500"
-                    : "bg-gradient-to-r from-emerald-500 to-cyan-400"
-                }`}
-                style={{ width: `${pct.toFixed(1)}%` }}
+                className="mc-xp-bar-fill"
+                style={{
+                  width: `${pct.toFixed(1)}%`,
+                  ...(task.status === "failed" || task.status === "canceled"
+                    ? { background: "#b03a3a" }
+                    : task.status === "paused" || task.status === "canceling"
+                      ? { background: "#d99b26" }
+                      : {}),
+                }}
               />
             </div>
 
-            <div className="mt-2 flex flex-wrap justify-between gap-2 font-mono text-[11px] text-slate-400">
+            <div className="flex flex-wrap justify-between gap-2 font-mono text-[10px] font-bold text-[#404040]">
               <span>
                 {pct.toFixed(1)}% · {task.completedUnits}/{task.totalUnits}
                 {task.totalBytes > 0
@@ -162,7 +179,8 @@ export function TaskQueuePanel() {
                     : ""}
               </span>
               <span>
-                速率 {formatBytes(task.speedBytesPerSec)}/s · 并发 {task.activeWorkers}
+                速率 {formatBytes(task.speedBytesPerSec)}/s · 并发{" "}
+                {task.activeWorkers}
                 {task.etaSeconds !== null ? ` · 剩余 ${task.etaSeconds}s` : ""}
               </span>
             </div>
@@ -173,6 +191,6 @@ export function TaskQueuePanel() {
           </div>
         );
       })}
-    </section>
+    </div>
   );
 }

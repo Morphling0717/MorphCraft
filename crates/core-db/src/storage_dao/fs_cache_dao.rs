@@ -30,7 +30,7 @@ impl Database {
              FROM fs_file_cache WHERE instance_id = ?",
         )
         .bind(instance_id)
-        .fetch_all(self.pool())
+        .fetch_all(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(rows.into_iter().map(row_to_fs_cache).collect())
@@ -53,7 +53,7 @@ impl Database {
         )
         .bind(dev_id)
         .bind(ino)
-        .fetch_optional(self.pool())
+        .fetch_optional(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(row.map(row_to_fs_cache))
@@ -107,46 +107,6 @@ impl Database {
             .execute(&mut *tx)
             .await
             .map_err(|e| AppError::Database(e.to_string()))?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        Ok(())
-    }
-
-    pub async fn replace_fs_cache_for_instance(
-        &self,
-        instance_id: &str,
-        rows: &[FsFileCacheRow],
-    ) -> AppResult<()> {
-        let mut tx = self.begin_immediate().await?;
-        sqlx::query("DELETE FROM fs_file_cache WHERE instance_id = ?")
-            .bind(instance_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| AppError::Database(e.to_string()))?;
-
-        for row in rows {
-            sqlx::query(
-                "INSERT INTO fs_file_cache
-                 (instance_id, relative_path, dev_id, ino, file_size, mtime_ms,
-                  blob_sha256, detected_ext, parse_error, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(&row.instance_id)
-            .bind(&row.relative_path)
-            .bind(row.dev_id)
-            .bind(row.ino)
-            .bind(row.file_size)
-            .bind(row.mtime_ms)
-            .bind(&row.blob_sha256)
-            .bind(&row.detected_ext)
-            .bind(&row.parse_error)
-            .bind(row.updated_at)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        }
-
         tx.commit()
             .await
             .map_err(|e| AppError::Database(e.to_string()))?;

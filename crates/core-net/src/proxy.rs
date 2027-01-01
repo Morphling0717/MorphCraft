@@ -245,6 +245,8 @@ fn build_client(
     let mut builder = Client::builder()
         .user_agent(MORPHCRAFT_USER_AGENT)
         .connect_timeout(Duration::from_secs(12))
+        .tcp_nodelay(true)
+        .tcp_keepalive(Duration::from_secs(30))
         .pool_max_idle_per_host(pool_max_idle_per_host)
         .pool_idle_timeout(Duration::from_secs(45))
         .dns_resolver(Arc::new(SafeDnsResolver { allow_private_lan }))

@@ -240,7 +240,10 @@ pub fn sanitize_modpack_jvm_args(raw: &str) -> (Option<String>, Vec<String>) {
             || lower.starts_with("-dhttp.proxy")
             || lower.starts_with("-dhttps.proxy")
             || lower.starts_with("-dsocksproxy")
-            || lower.starts_with("-djava.net.usesystemproxies");
+            || lower.starts_with("-djava.net.usesystemproxies")
+            || lower.starts_with("-dlog4j")
+            || lower.starts_with("-dcom.sun.jndi.")
+            || lower.starts_with("-djava.rmi.");
 
         if is_dangerous_single {
             stripped.push(tok.clone());

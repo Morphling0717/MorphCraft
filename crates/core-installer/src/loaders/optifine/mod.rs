@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use core_java::{JavaRuntimeInfo, safe_join_under};
 use core_net::{
-    CandidateUrl, DownloadRequest, NetClient, UpstreamPool,
-    build_optifine_installer_candidates_with_pref,
+    CandidateUrl, DownloadRequest, MirrorPreference, NetClient, UpstreamPool,
+    bmclapi_optifine_mc_version, build_optifine_installer_candidates_with_pref,
 };
 use core_types::{AppError, AppResult, ResolvedAppPaths, TaskNode};
 use tracing::info;
@@ -91,67 +91,58 @@ pub async fn install_optifine(
             let dst = installers_dir.join(format!("OptiFine-{}.jar", Uuid::now_v7().simple()));
             let guard = TempInstallerFileGuard(Some(dst.clone()));
 
-            let mirror_candidates = build_optifine_installer_candidates_with_pref(
-                safe_mc,
-                &of_type,
-                &of_patch,
-                net.mirror_preference(),
-            );
-
-            let mut mirror_err_opt: Option<AppError> = None;
-            let mut downloaded = false;
-
-            if !mirror_candidates.is_empty() {
-                if let Some(node) = task_node {
-                    node.set_message(format!(
-                        "正在从镜像源下载 OptiFine {safe_mc} {of_type} {of_patch}..."
-                    ));
-                }
-                let req = DownloadRequest {
-                    candidates: mirror_candidates,
-                    destination: dst.clone(),
-                    expected_hash: None,
-                    expected_size: None,
-                    is_long_tail: true,
-                };
-                match net
-                    .download_file(&req, task_node.map(|n| (n.as_ref(), None)))
-                    .await
-                {
-                    Ok(_) => downloaded = true,
-                    Err(AppError::Canceled) => return Err(AppError::Canceled),
-                    Err(err) => mirror_err_opt = Some(err),
-                }
-            }
-
-            if !downloaded {
-                if let Some(node) = task_node {
-                    node.set_message(format!(
-                        "正在从 OptiFine 官方源下载 {safe_mc} {of_type} {of_patch}..."
-                    ));
-                }
-                let official_url = resolve_official_optifine_download_url(
-                    net, safe_mc, &of_type, &of_patch,
-                )
-                .await
-                .map_err(|off_err| match mirror_err_opt {
-                    Some(m_err) => AppError::Internal(format!(
-                        "镜像源与 OptiFine 官方源均下载失败 (Mirror: {m_err}; Official: {off_err})"
-                    )),
-                    None => off_err,
-                })?;
-                let official_req = DownloadRequest {
-                    candidates: vec![CandidateUrl {
-                        url: official_url,
-                        pool: UpstreamPool::Official,
-                    }],
-                    destination: dst.clone(),
-                    expected_hash: None,
-                    expected_size: None,
-                    is_long_tail: true,
-                };
-                net.download_file(&official_req, task_node.map(|n| (n.as_ref(), None)))
+            let pref = net.mirror_preference();
+            match pref {
+                MirrorPreference::OfficialOnly => {
+                    download_optifine_from_official(
+                        net, safe_mc, &of_type, &of_patch, &dst, task_node,
+                    )
                     .await?;
+                }
+                MirrorPreference::OfficialFirst => {
+                    match download_optifine_from_official(
+                        net, safe_mc, &of_type, &of_patch, &dst, task_node,
+                    )
+                    .await
+                    {
+                        Ok(()) => {}
+                        Err(AppError::Canceled) => return Err(AppError::Canceled),
+                        Err(off_err) => {
+                            download_optifine_from_mirror(
+                                net, safe_mc, &of_type, &of_patch, pref, &dst, task_node,
+                            )
+                            .await
+                            .map_err(|m_err| match m_err {
+                                AppError::Canceled => AppError::Canceled,
+                                other => AppError::Internal(format!(
+                                    "OptiFine 官方源与镜像源均下载失败 (Official: {off_err}; Mirror: {other})"
+                                )),
+                            })?;
+                        }
+                    }
+                }
+                MirrorPreference::SmartDomestic => {
+                    match download_optifine_from_mirror(
+                        net, safe_mc, &of_type, &of_patch, pref, &dst, task_node,
+                    )
+                    .await
+                    {
+                        Ok(()) => {}
+                        Err(AppError::Canceled) => return Err(AppError::Canceled),
+                        Err(m_err) => {
+                            download_optifine_from_official(
+                                net, safe_mc, &of_type, &of_patch, &dst, task_node,
+                            )
+                            .await
+                            .map_err(|off_err| match off_err {
+                                AppError::Canceled => AppError::Canceled,
+                                other => AppError::Internal(format!(
+                                    "镜像源与 OptiFine 官方源均下载失败 (Mirror: {m_err}; Official: {other})"
+                                )),
+                            })?;
+                        }
+                    }
+                }
             }
             (dst, guard)
         }
@@ -237,6 +228,67 @@ pub async fn ensure_optifine_artifacts_ready(
     Ok(())
 }
 
+async fn download_optifine_from_mirror(
+    net: &NetClient,
+    safe_mc: &str,
+    of_type: &str,
+    of_patch: &str,
+    pref: MirrorPreference,
+    dst: &Path,
+    task_node: Option<&Arc<TaskNode>>,
+) -> AppResult<()> {
+    let mirror_candidates =
+        build_optifine_installer_candidates_with_pref(safe_mc, of_type, of_patch, pref);
+    if mirror_candidates.is_empty() {
+        return Err(AppError::Validation("未启用镜像源候选".to_string()));
+    }
+    if let Some(node) = task_node {
+        node.set_message(format!(
+            "正在从镜像源下载 OptiFine {safe_mc} {of_type} {of_patch}..."
+        ));
+    }
+    let req = DownloadRequest {
+        candidates: mirror_candidates,
+        destination: dst.to_path_buf(),
+        expected_hash: None,
+        expected_size: None,
+        is_long_tail: true,
+    };
+    net.download_file(&req, task_node.map(|n| (n.as_ref(), None)))
+        .await?;
+    Ok(())
+}
+
+async fn download_optifine_from_official(
+    net: &NetClient,
+    safe_mc: &str,
+    of_type: &str,
+    of_patch: &str,
+    dst: &Path,
+    task_node: Option<&Arc<TaskNode>>,
+) -> AppResult<()> {
+    if let Some(node) = task_node {
+        node.set_message(format!(
+            "正在从 OptiFine 官方源下载 {safe_mc} {of_type} {of_patch}..."
+        ));
+    }
+    let official_url =
+        resolve_official_optifine_download_url(net, safe_mc, of_type, of_patch).await?;
+    let official_req = DownloadRequest {
+        candidates: vec![CandidateUrl {
+            url: official_url,
+            pool: UpstreamPool::Official,
+        }],
+        destination: dst.to_path_buf(),
+        expected_hash: None,
+        expected_size: None,
+        is_long_tail: true,
+    };
+    net.download_file(&official_req, task_node.map(|n| (n.as_ref(), None)))
+        .await?;
+    Ok(())
+}
+
 fn split_optifine_type_and_patch(
     mc_version: &str,
     raw: &str,
@@ -248,8 +300,16 @@ fn split_optifine_type_and_patch(
         let sp = validate_safe_single_segment(p, "OptiFine 补丁号")?;
         return Ok((st.to_string(), sp.to_string()));
     }
+    let lookup_mc = bmclapi_optifine_mc_version(mc_version);
+    let canon_mc = match mc_version {
+        "1.8.0" => "1.8",
+        "1.9.0" => "1.9",
+        other => other,
+    };
     let stripped = raw
         .strip_prefix(&format!("{mc_version}_"))
+        .or_else(|| raw.strip_prefix(&format!("{lookup_mc}_")))
+        .or_else(|| raw.strip_prefix(&format!("{canon_mc}_")))
         .unwrap_or(raw)
         .trim();
     if let Some(rest) = stripped.strip_prefix("HD_U_") {

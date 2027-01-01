@@ -10,7 +10,7 @@ use url::Url;
 pub use installers::{
     bmclapi_forge_lookup_mc, bmclapi_optifine_mc_version, build_curseforge_api_candidates,
     build_forge_installer_candidates, build_neoforge_installer_candidates,
-    build_optifine_installer_candidates, build_optifine_installer_candidates_with_pref,
+    build_optifine_installer_candidates_with_pref,
 };
 pub use ssrf::{
     is_dns_resolved_ip_safe, is_lan_permitted_dns_ip_safe, is_public_ip, is_safe_public_https_url,
@@ -36,12 +36,33 @@ pub enum UpstreamPool {
     JavaMirror,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum MirrorPreference {
     #[default]
     SmartDomestic,
+    OfficialFirst,
     OfficialOnly,
+}
+
+fn order_mirrors_and_official(
+    mut mirrors: Vec<CandidateUrl>,
+    official: CandidateUrl,
+    pref: MirrorPreference,
+) -> Vec<CandidateUrl> {
+    match pref {
+        MirrorPreference::SmartDomestic => {
+            mirrors.push(official);
+            mirrors
+        }
+        MirrorPreference::OfficialFirst => {
+            let mut out = Vec::with_capacity(1 + mirrors.len());
+            out.push(official);
+            out.extend(mirrors);
+            out
+        }
+        MirrorPreference::OfficialOnly => vec![official],
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +80,10 @@ pub fn try_recover_official_url_from_bmclapi(path_and_query: &str) -> Option<Str
     if let Some(rest) = path_and_query.strip_prefix("/fabric-meta/") {
         return Some(format!("https://meta.fabricmc.net/{rest}"));
     }
-    if path_and_query.starts_with("/mc/game/") || path_and_query.starts_with("/v1/packages/") {
+    if path_and_query.starts_with("/mc/game/")
+        || path_and_query.starts_with("/v1/packages/")
+        || path_and_query.starts_with("/v1/products/")
+    {
         return Some(format!("https://piston-meta.mojang.com{path_and_query}"));
     }
     if path_and_query.starts_with("/v1/objects/") {
@@ -116,12 +140,13 @@ pub fn build_candidate_urls(official_url: &str, pref: MirrorPreference) -> Vec<C
             };
             return match pref {
                 MirrorPreference::OfficialOnly => vec![off],
+                MirrorPreference::OfficialFirst => vec![off, bmcl],
                 MirrorPreference::SmartDomestic => vec![bmcl, off],
             };
         }
         return match pref {
             MirrorPreference::OfficialOnly => Vec::new(),
-            MirrorPreference::SmartDomestic => vec![bmcl],
+            MirrorPreference::OfficialFirst | MirrorPreference::SmartDomestic => vec![bmcl],
         };
     }
 
@@ -137,17 +162,20 @@ pub fn build_candidate_urls(official_url: &str, pref: MirrorPreference) -> Vec<C
     // Blacklist #4: Maven Central -> Tencent / Aliyun Maven mirror (NOT BMCLAPI)
     if host == "repo1.maven.org" || host == "repo.maven.apache.org" {
         if let Some(rel) = path_and_query.strip_prefix("/maven2/") {
-            return vec![
-                CandidateUrl {
-                    url: format!("{TENCENT_MAVEN_MIRROR}{rel}"),
-                    pool: UpstreamPool::MavenMirror,
-                },
-                CandidateUrl {
-                    url: format!("{ALIYUN_MAVEN_MIRROR}{rel}"),
-                    pool: UpstreamPool::MavenMirror,
-                },
+            return order_mirrors_and_official(
+                vec![
+                    CandidateUrl {
+                        url: format!("{TENCENT_MAVEN_MIRROR}{rel}"),
+                        pool: UpstreamPool::MavenMirror,
+                    },
+                    CandidateUrl {
+                        url: format!("{ALIYUN_MAVEN_MIRROR}{rel}"),
+                        pool: UpstreamPool::MavenMirror,
+                    },
+                ],
                 official,
-            ];
+                pref,
+            );
         }
         return vec![official];
     }
@@ -160,54 +188,60 @@ pub fn build_candidate_urls(official_url: &str, pref: MirrorPreference) -> Vec<C
         return vec![official];
     }
 
-    // Blacklist #1: NeoForge Maven selective rewrite (with ForgeCDN 3rd fallback)
+    // Blacklist #1: NeoForge Maven selective rewrite (with ForgeCDN fallback)
     if host == "maven.neoforged.net" {
         if let Some(stripped) = path_and_query.strip_prefix("/releases/") {
-            return vec![
-                CandidateUrl {
-                    url: format!("{BMCLAPI_ROOT}/maven/{stripped}"),
-                    pool: UpstreamPool::Bmclapi,
-                },
-                official,
-                CandidateUrl {
-                    url: format!("{NEOFORGE_FORGECDN_ROOT}/releases/{stripped}"),
-                    pool: UpstreamPool::Official,
-                },
-            ];
+            let bmcl = CandidateUrl {
+                url: format!("{BMCLAPI_ROOT}/maven/{stripped}"),
+                pool: UpstreamPool::Bmclapi,
+            };
+            let forgecdn = CandidateUrl {
+                url: format!("{NEOFORGE_FORGECDN_ROOT}/releases/{stripped}"),
+                pool: UpstreamPool::Official,
+            };
+            return match pref {
+                MirrorPreference::SmartDomestic => vec![bmcl, official, forgecdn],
+                MirrorPreference::OfficialFirst => vec![official, forgecdn, bmcl],
+                MirrorPreference::OfficialOnly => vec![official, forgecdn],
+            };
         }
         return vec![official];
     }
 
     // Blacklist #5: MCIM asymmetric Modrinth & CurseForge routing
     if host == "api.modrinth.com" {
-        return vec![
-            CandidateUrl {
+        return order_mirrors_and_official(
+            vec![CandidateUrl {
                 url: format!("{MCIM_ROOT}/modrinth{path_and_query}"),
                 pool: UpstreamPool::Mcim,
-            },
+            }],
             official,
-        ];
+            pref,
+        );
     }
     if host == "api.curseforge.com" {
-        return vec![
-            CandidateUrl {
+        return order_mirrors_and_official(
+            vec![CandidateUrl {
                 url: format!("{MCIM_ROOT}/curseforge{path_and_query}"),
                 pool: UpstreamPool::Mcim,
-            },
+            }],
             official,
-        ];
+            pref,
+        );
     }
     if host == "cdn.modrinth.com"
         || host == "edge.forgecdn.net"
         || host == "mediafilez.forgecdn.net"
+        || host == "media.forgecdn.net"
     {
-        return vec![
-            CandidateUrl {
+        return order_mirrors_and_official(
+            vec![CandidateUrl {
                 url: format!("{MCIM_ROOT}{path_and_query}"),
                 pool: UpstreamPool::Mcim,
-            },
+            }],
             official,
-        ];
+            pref,
+        );
     }
 
     // Mojang core endpoints -> BMCLAPI mirror + Official fallback
@@ -216,23 +250,25 @@ pub fn build_candidate_urls(official_url: &str, pref: MirrorPreference) -> Vec<C
         || host == "piston-meta.mojang.com"
         || host == "piston-data.mojang.com"
     {
-        return vec![
-            CandidateUrl {
+        return order_mirrors_and_official(
+            vec![CandidateUrl {
                 url: format!("{BMCLAPI_ROOT}{path_and_query}"),
                 pool: UpstreamPool::Bmclapi,
-            },
+            }],
             official,
-        ];
+            pref,
+        );
     }
 
     if host == "resources.download.minecraft.net" {
-        return vec![
-            CandidateUrl {
+        return order_mirrors_and_official(
+            vec![CandidateUrl {
                 url: format!("{BMCLAPI_ROOT}/assets{path_and_query}"),
                 pool: UpstreamPool::Bmclapi,
-            },
+            }],
             official,
-        ];
+            pref,
+        );
     }
 
     if host == "libraries.minecraft.net"
@@ -252,47 +288,51 @@ pub fn build_candidate_urls(official_url: &str, pref: MirrorPreference) -> Vec<C
             .strip_prefix("/maven/")
             .or_else(|| path_and_query.strip_prefix("/versions/"))
             .unwrap_or(path_and_query.trim_start_matches('/'));
-        return vec![
-            CandidateUrl {
+        return order_mirrors_and_official(
+            vec![CandidateUrl {
                 url: format!("{BMCLAPI_ROOT}/maven/{rel}"),
                 pool: UpstreamPool::Bmclapi,
-            },
+            }],
             official,
-        ];
+            pref,
+        );
     }
 
     if host == "hmcl.glavo.site"
         && let Some(stripped) = path_and_query.strip_prefix("/metadata/")
     {
-        return vec![
-            CandidateUrl {
+        return order_mirrors_and_official(
+            vec![CandidateUrl {
                 url: format!("{HMCL_META_MIRROR_ROOT}/{stripped}"),
                 pool: UpstreamPool::MavenMirror,
-            },
+            }],
             official,
-        ];
+            pref,
+        );
     }
 
     if host == "github.com"
         && let Some(tuna_url) = try_rewrite_adoptium_github_to_tuna(parsed.path())
     {
-        return vec![
-            CandidateUrl {
+        return order_mirrors_and_official(
+            vec![CandidateUrl {
                 url: tuna_url,
                 pool: UpstreamPool::JavaMirror,
-            },
+            }],
             official,
-        ];
+            pref,
+        );
     }
 
     if host == "meta.fabricmc.net" {
-        return vec![
-            CandidateUrl {
+        return order_mirrors_and_official(
+            vec![CandidateUrl {
                 url: format!("{BMCLAPI_ROOT}/fabric-meta{path_and_query}"),
                 pool: UpstreamPool::Bmclapi,
-            },
+            }],
             official,
-        ];
+            pref,
+        );
     }
 
     vec![official]
@@ -351,6 +391,61 @@ pub fn rewrite_icon_url_for_mirror(raw: &str, pref: MirrorPreference) -> String 
     trimmed.to_string()
 }
 
+/// Builds ordered `[MCIM, Official]` download candidates for Modrinth / CurseForge project icons,
+/// even if `raw_url` was already rewritten to `https://mod.mcimirror.top/...`.
+pub fn build_icon_download_candidates(raw_url: &str, pref: MirrorPreference) -> Vec<CandidateUrl> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(parsed) = Url::parse(trimmed) {
+        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+        if host == "mod.mcimirror.top" {
+            let path_and_query = match parsed.query() {
+                Some(q) => format!("{}?{q}", parsed.path()),
+                None => parsed.path().to_string(),
+            };
+            let recovered_officials: Vec<String> = if path_and_query.starts_with("/data/") {
+                vec![format!("https://cdn.modrinth.com{path_and_query}")]
+            } else if path_and_query.starts_with("/avatars/") {
+                vec![
+                    format!("https://mediafilez.forgecdn.net{path_and_query}"),
+                    format!("https://media.forgecdn.net{path_and_query}"),
+                ]
+            } else {
+                Vec::new()
+            };
+            let mcim = CandidateUrl {
+                url: trimmed.to_string(),
+                pool: UpstreamPool::Mcim,
+            };
+            let official_cands: Vec<CandidateUrl> = recovered_officials
+                .into_iter()
+                .map(|url| CandidateUrl {
+                    url,
+                    pool: UpstreamPool::Official,
+                })
+                .collect();
+            return match pref {
+                MirrorPreference::OfficialOnly => official_cands,
+                MirrorPreference::OfficialFirst => {
+                    let mut out = Vec::with_capacity(1 + official_cands.len());
+                    out.extend(official_cands);
+                    out.push(mcim);
+                    out
+                }
+                MirrorPreference::SmartDomestic => {
+                    let mut out = Vec::with_capacity(1 + official_cands.len());
+                    out.push(mcim);
+                    out.extend(official_cands);
+                    out
+                }
+            };
+        }
+    }
+    build_candidate_urls(trimmed, pref)
+}
+
 /// Expands modpack download URLs so domestic `MCIM` mirror candidates run first under `SmartDomestic`.
 pub fn prepend_mcim_candidates_for_urls(
     urls: &[String],
@@ -373,6 +468,11 @@ pub fn prepend_mcim_candidates_for_urls(
         }
     }
 
-    mirrors.extend(officials);
-    mirrors
+    if pref == MirrorPreference::OfficialFirst {
+        officials.extend(mirrors);
+        officials
+    } else {
+        mirrors.extend(officials);
+        mirrors
+    }
 }

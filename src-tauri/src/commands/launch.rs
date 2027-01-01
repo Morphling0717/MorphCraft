@@ -85,6 +85,7 @@ pub async fn subscribe_game_logs(
     let next_token = replace_stream_subscription(&state.log_sampler_token, subscription_id);
 
     let history = state.processes.recent_logs(&instance_id);
+    let mut last_sent_seq_id = history.last().map(|l| l.seq_id.get()).unwrap_or(0);
     if !history.is_empty() {
         let _ = channel.send(GameLogBatch {
             instance_id: instance_id.clone(),
@@ -92,6 +93,7 @@ pub async fn subscribe_game_logs(
         });
     }
 
+    let procs_for_stream = state.processes.clone();
     let mut rx = state.processes.subscribe_logs();
     tokio::spawn(async move {
         loop {
@@ -103,13 +105,40 @@ pub async fn subscribe_game_logs(
                 }
                 recv = rx.recv() => {
                     match recv {
-                        Ok(batch) => {
-                            if batch.instance_id == instance_id && channel.send(batch).is_err() {
+                        Ok(mut batch) => {
+                            if batch.instance_id != instance_id {
+                                continue;
+                            }
+                            batch.lines.retain(|l| l.seq_id.get() > last_sent_seq_id);
+                            if batch.lines.is_empty() {
+                                continue;
+                            }
+                            if let Some(last) = batch.lines.last() {
+                                last_sent_seq_id = last.seq_id.get();
+                            }
+                            if channel.send(batch).is_err() {
                                 debug!("Game log IPC channel closed by frontend");
                                 break;
                             }
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            let catchup =
+                                procs_for_stream.recent_logs_since(&instance_id, last_sent_seq_id);
+                            if !catchup.is_empty() {
+                                if let Some(last) = catchup.last() {
+                                    last_sent_seq_id = last.seq_id.get();
+                                }
+                                if channel
+                                    .send(GameLogBatch {
+                                        instance_id: instance_id.clone(),
+                                        lines: catchup,
+                                    })
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }

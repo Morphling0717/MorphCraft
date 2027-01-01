@@ -10,7 +10,7 @@ use tracing::{info, warn};
 
 use crate::sync::ContentDomain;
 
-pub use apply::apply_add_blob_with_state_now;
+pub use apply::{BatchAddBlobSpec, apply_add_blob_with_state_now, apply_add_blobs_batch_now};
 pub(crate) use apply::{
     apply_add_blob_now, apply_decouple_now, apply_remove_file_now, apply_set_enabled_now,
 };
@@ -41,6 +41,14 @@ pub enum PendingMutation {
     },
 }
 
+fn short_file_name(relative_path: &str) -> &str {
+    relative_path
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(relative_path)
+}
+
 impl PendingMutation {
     pub fn target_relative_path(&self) -> String {
         match self {
@@ -55,15 +63,21 @@ impl PendingMutation {
 
     pub fn describe(&self) -> String {
         match self {
-            Self::AddBlob {
-                domain, file_name, ..
-            } => format!("安装至 {}/{file_name}", domain.as_dir_name()),
+            Self::AddBlob { file_name, .. } => format!("安装 {file_name}"),
             Self::SetEnabled {
                 relative_path,
                 enabled,
-            } => format!("{} {relative_path}", if *enabled { "启用" } else { "禁用" }),
-            Self::RemoveFile { relative_path } => format!("移除 {relative_path}"),
-            Self::DecoupleToCopy { relative_path } => format!("转为独立副本 {relative_path}"),
+            } => format!(
+                "{} {}",
+                if *enabled { "启用" } else { "禁用" },
+                short_file_name(relative_path)
+            ),
+            Self::RemoveFile { relative_path } => {
+                format!("删除 {}", short_file_name(relative_path))
+            }
+            Self::DecoupleToCopy { relative_path } => {
+                format!("转为独立文件 {}", short_file_name(relative_path))
+            }
         }
     }
 }
@@ -218,9 +232,9 @@ pub async fn toggle_instance_file(
             applied_immediately: false,
             queued_for_exit: true,
             message: format!(
-                "游戏运行中，退出后将{} {}",
+                "游戏运行中，退出后{} {}",
                 if enabled { "启用" } else { "禁用" },
-                relative_path
+                short_file_name(relative_path)
             ),
         });
     }
@@ -230,8 +244,9 @@ pub async fn toggle_instance_file(
         applied_immediately: true,
         queued_for_exit: false,
         message: format!(
-            "已{} {relative_path}",
-            if enabled { "启用" } else { "禁用" }
+            "已{} {}",
+            if enabled { "启用" } else { "禁用" },
+            short_file_name(relative_path)
         ),
     })
 }
@@ -263,7 +278,7 @@ pub async fn remove_instance_file(
         return Ok(MutationResultDto {
             applied_immediately: false,
             queued_for_exit: true,
-            message: format!("游戏运行中，已将「移除 {relative_path}」加入待生效队列"),
+            message: format!("游戏运行中，退出后删除 {}", short_file_name(relative_path)),
         });
     }
 
@@ -271,7 +286,7 @@ pub async fn remove_instance_file(
     Ok(MutationResultDto {
         applied_immediately: true,
         queued_for_exit: false,
-        message: format!("已移除 {relative_path}"),
+        message: format!("已删除 {}", short_file_name(relative_path)),
     })
 }
 
@@ -302,7 +317,10 @@ pub async fn decouple_instance_file_to_copy(
         return Ok(MutationResultDto {
             applied_immediately: false,
             queued_for_exit: true,
-            message: format!("游戏运行中，已将「解耦为独立副本 {relative_path}」加入待生效队列"),
+            message: format!(
+                "游戏运行中，退出后转为独立文件 {}",
+                short_file_name(relative_path)
+            ),
         });
     }
 
@@ -310,7 +328,7 @@ pub async fn decouple_instance_file_to_copy(
     Ok(MutationResultDto {
         applied_immediately: true,
         queued_for_exit: false,
-        message: format!("已将 {relative_path} 转为独立可写物理副本"),
+        message: format!("已转为独立文件 {}", short_file_name(relative_path)),
     })
 }
 

@@ -473,7 +473,7 @@ async fn snapshot_stores_relative_archive_path_relocates_legacy_absolute_and_res
     );
 
     // 3. Relocate the entire portable `launcher_data` directory to a brand-new folder and delete the original!
-    db.pool().close().await;
+    db.close().await;
     drop(db);
     let relocated_root = dir.path().join("relocated_usb_drive").join("launcher_data");
     fs::create_dir_all(relocated_root.parent().unwrap()).unwrap();

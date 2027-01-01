@@ -117,21 +117,50 @@ pub(super) async fn materialize_modpack_targets(
                     let clean_fname =
                         sanitize_platform_filename_for_domain(raw_fname, domain, is_liteloader);
                     let clean_rel = format!("{}/{clean_fname}", domain.as_dir_name());
-                    direct_cas_jobs.push(DirectCasJob {
-                        rel_path: clean_rel,
-                        domain,
-                        file_name: clean_fname,
-                        raw_upstream_name: raw_fname.to_string(),
-                        needs_domain_sniff: false,
-                        urls: urls.clone(),
-                        sha1: sha1.clone(),
-                        sha512: sha512.clone(),
-                        size: *size,
-                        default_enabled: path_enabled && rf.default_enabled,
-                        platform: PlatformSource::Modrinth,
-                        project_id: mr_pid,
-                        version_id: mr_vid,
-                    });
+                    if urls.is_empty() {
+                        let hash_key = sha1
+                            .as_deref()
+                            .or(sha512.as_deref())
+                            .unwrap_or(&clean_fname);
+                        blocked_specs.push(BlockedFileSpec {
+                            key: format!("mrpack-empty:{hash_key}"),
+                            project_id: mr_pid.unwrap_or_else(|| clean_fname.clone()),
+                            file_id: mr_vid.unwrap_or_else(|| hash_key.to_string()),
+                            file_name: clean_fname,
+                            upstream_file_name: raw_fname.to_string(),
+                            expected_size: *size,
+                            expected_sha1: sha1.clone(),
+                            expected_md5: None,
+                            murmur2: None,
+                            download_page_url: "https://modrinth.com/mods".to_string(),
+                            target_relative_path: clean_rel,
+                            origin: "modpack".to_string(),
+                            target_enabled: path_enabled && rf.default_enabled,
+                            is_root: false,
+                            replace_old_relative_path: None,
+                        });
+                    } else {
+                        direct_cas_jobs.push(DirectCasJob {
+                            rel_path: clean_rel,
+                            domain,
+                            file_name: clean_fname,
+                            raw_upstream_name: raw_fname.to_string(),
+                            needs_domain_sniff: false,
+                            urls: urls.clone(),
+                            sha1: sha1.clone(),
+                            sha512: sha512.clone(),
+                            size: *size,
+                            default_enabled: path_enabled && rf.default_enabled,
+                            platform: PlatformSource::Modrinth,
+                            project_id: mr_pid,
+                            version_id: mr_vid,
+                        });
+                    }
+                } else if urls.is_empty() {
+                    warnings.push(format!(
+                        "整合包非模组文件 {} 未提供下载直链，已跳过",
+                        rf.target_relative_path
+                    ));
                 } else {
                     direct_non_cas_jobs.push(DirectNonCasJob {
                         rel_path: rf.target_relative_path.clone(),
@@ -379,7 +408,7 @@ pub(super) async fn materialize_modpack_targets(
                 let (final_domain, final_name, final_rel) = if job.needs_domain_sniff {
                     let sniffed = match blob.resource_type.as_str() {
                         "resourcepack" => ContentDomain::ResourcePacks,
-                        "shaderpack" => ContentDomain::ShaderPacks,
+                        "shaderpack" | "shader" => ContentDomain::ShaderPacks,
                         _ => ContentDomain::Mods,
                     };
                     let fname = sanitize_platform_filename_for_domain(
@@ -594,9 +623,15 @@ pub(super) async fn materialize_modpack_targets(
                 sanitize_platform_filename_for_domain(&raw_fname, domain, is_liteloader);
             let clean_rel = format!("{}/{clean_fname}", domain.as_dir_name());
 
-            let parsed = parse_archive_metadata(&tmp_file, &clean_fname)
-                .map(|(_, meta)| meta)
-                .unwrap_or_default();
+            let tmp_for_parse = tmp_file.clone();
+            let clean_fname_for_parse = clean_fname.clone();
+            let parsed = tokio::task::spawn_blocking(move || {
+                parse_archive_metadata(&tmp_for_parse, &clean_fname_for_parse)
+                    .map(|(_, meta)| meta)
+                    .unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
             let (blob, _) = ingest_file_into_cas_with_provenance_and_pin(
                 db,
                 paths,

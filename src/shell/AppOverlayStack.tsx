@@ -1,38 +1,78 @@
-import { CheckCircle2, FolderSearch } from "lucide-react";
+import { X } from "lucide-react";
 
 import {
   commands,
   type BlockedDownloadSessionDto_Serialize,
   type CrashDiagnosisReport_Serialize,
   type DroppedPathInspection_Serialize,
+  type EnvironmentSafetyReport,
   type InstanceDto_Serialize,
+  type InstanceVisualMediaDto_Serialize,
+  type P2pRoomStateDto_Serialize,
+  type PlatformProjectSummaryDto_Serialize,
 } from "../bindings";
 import { BlockedModsModal } from "../components/BlockedModsModal";
+import {
+  type AccountLoginTab,
+  PlayerWardrobeAccountStage,
+} from "../components/account-stage/PlayerWardrobeAccountStage";
+import { FirstLaunchInitModal } from "../camp-ui/FirstLaunchInitModal";
 import { ConfirmDeleteInstanceModal } from "../components/ConfirmDeleteInstanceModal";
 import { CrashReportModal } from "../components/CrashReportModal";
+import { CraftingNewVersionStage } from "../components/download-stage/CraftingNewVersionStage";
+import type { DownloadEarTabId } from "../components/download-stage/downloadTypes";
+import { EnchantingDownloadStage } from "../components/download-stage/EnchantingDownloadStage";
+import { EnvironmentBanner } from "../components/EnvironmentBanner";
 import { ErrorModal } from "../components/ErrorModal";
 import { GlobalDropOverlay } from "../components/GlobalDropOverlay";
 import { InstanceComponentsModal } from "../components/InstanceComponentsModal";
 import { InstanceContentModal } from "../components/InstanceContentModal";
-import { InstanceSettingsModal } from "../components/InstanceSettingsModal";
+import type { InitialChestTabProp } from "../components/instance-content/chestTypes";
+import { VanillaInstanceOptionsStage } from "../components/instance-options/VanillaInstanceOptionsStage";
 import { LiveLogDrawer } from "../components/LiveLogDrawer";
 import {
   ModpackDeployModal,
   type ModpackDeployModalInit,
 } from "../components/ModpackDeployModal";
-import { NewInstanceModal } from "../components/NewInstanceModal";
+import { NetherPortalMultiplayerStage } from "../components/multiplayer-stage/NetherPortalMultiplayerStage";
+import { PortalVortexOverlay } from "../components/multiplayer-stage/PortalVortexOverlay";
+import { VanillaOptionsSettingsStage } from "../components/options-stage/VanillaOptionsSettingsStage";
+import { StickyKeysBanner } from "../components/StickyKeysBanner";
+import { TaskQueuePanel } from "../components/TaskQueuePanel";
+import { McSpriteIcon } from "../components/mc-icons/McSpriteIcon";
 import type { NavTab } from "../hooks/useAppSubscriptions";
 import type { GlobalImportToastState } from "../hooks/useGlobalFileDrop";
 
 interface AppOverlayStackProps {
   nav: NavTab;
+  accountStageInitialTab?: AccountLoginTab;
+  onNavigate: (tab: NavTab) => void;
+  firstLaunchInitOpen: boolean;
+  onFirstLaunchInitialized: () => void;
+  safetyReport: EnvironmentSafetyReport | null;
+  stickyKeysAlertVisible: boolean;
   allInstances: InstanceDto_Serialize[];
+  selectedInstanceId: string | null;
   targetInstanceName: string | null;
   activeCrashReport: CrashDiagnosisReport_Serialize | null;
-  showNewModal: boolean;
+  taskDrawerOpen: boolean;
+  onCloseTaskDrawer: () => void;
+  newVersionStageOpen: boolean;
+  onOpenNewVersionStage: () => void;
+  onCloseNewVersionStage: () => void;
+  downloadStageOpen: boolean;
+  downloadStageTab: DownloadEarTabId;
+  multiplayerStageOpen: boolean;
+  p2pRoomState: P2pRoomStateDto_Serialize;
+  activeAccountId: string | null;
+  selfSkinDataUrl: string | null;
+  onCloseMultiplayerStage: () => void;
+  onLaunchedP2pInstance: (instanceId: string) => void;
+  onRequireAccount: () => void;
   componentsModalInstance: InstanceDto_Serialize | null;
   contentModalInstance: InstanceDto_Serialize | null;
-  contentModalInitialTab: "mods" | "packs" | "snapshots" | undefined;
+  contentModalInitialTab: InitialChestTabProp | undefined;
+  contentVisualMedia: InstanceVisualMediaDto_Serialize | undefined;
   modpackModalInit: ModpackDeployModalInit | null;
   droppedModpackArchive: { seq: number; path: string } | null;
   blockedSessionId: string | null;
@@ -49,13 +89,18 @@ interface AppOverlayStackProps {
   onDismissCrashReport: () => void;
   onOpenLogs: (instanceId: string) => void;
   onCloseLogs: () => void;
-  onCloseNewModal: () => void;
+  onCloseDownloadStage: () => void;
   onCreatedInstance: (newInstanceId: string) => Promise<void>;
+  onOpenModpackOnline: (project: PlatformProjectSummaryDto_Serialize) => void;
+  onOpenModpackLocal: () => void;
   onCloseComponentsModal: () => void;
   onOpenComponentsModal: (instanceId: string) => void;
   onCloseContentModal: () => void;
   onOpenModsModal: (instanceId: string) => void;
-  onOpenMarketplaceFromContent: (instanceId: string) => void;
+  onOpenMarketplaceFromContent: (
+    instanceId: string,
+    preferredTab?: DownloadEarTabId,
+  ) => void;
   onOpenModpackUpdateFromContent: (inst: InstanceDto_Serialize) => void;
   onCloseModpackModal: () => void;
   onDeployedModpackInstance: (newInstanceId: string) => void;
@@ -70,13 +115,34 @@ interface AppOverlayStackProps {
 
 export function AppOverlayStack({
   nav,
+  accountStageInitialTab,
+  onNavigate,
+  firstLaunchInitOpen,
+  onFirstLaunchInitialized,
+  safetyReport,
+  stickyKeysAlertVisible,
   allInstances,
+  selectedInstanceId,
   targetInstanceName,
   activeCrashReport,
-  showNewModal,
+  taskDrawerOpen,
+  onCloseTaskDrawer,
+  newVersionStageOpen,
+  onOpenNewVersionStage,
+  onCloseNewVersionStage,
+  downloadStageOpen,
+  downloadStageTab,
+  multiplayerStageOpen,
+  p2pRoomState,
+  activeAccountId,
+  selfSkinDataUrl,
+  onCloseMultiplayerStage,
+  onLaunchedP2pInstance,
+  onRequireAccount,
   componentsModalInstance,
   contentModalInstance,
   contentModalInitialTab,
+  contentVisualMedia,
   modpackModalInit,
   droppedModpackArchive,
   blockedSessionId,
@@ -93,8 +159,10 @@ export function AppOverlayStack({
   onDismissCrashReport,
   onOpenLogs,
   onCloseLogs,
-  onCloseNewModal,
+  onCloseDownloadStage,
   onCreatedInstance,
+  onOpenModpackOnline,
+  onOpenModpackLocal,
   onCloseComponentsModal,
   onOpenComponentsModal,
   onCloseContentModal,
@@ -113,7 +181,62 @@ export function AppOverlayStack({
 }: AppOverlayStackProps) {
   return (
     <div className="mc-pixel-scope">
+      <PortalVortexOverlay />
+      {firstLaunchInitOpen && (
+        <FirstLaunchInitModal onInitialized={onFirstLaunchInitialized} />
+      )}
+      {nav === "settings" &&
+        !contentModalInstance &&
+        !newVersionStageOpen &&
+        !settingsModalInstance && (
+          <VanillaOptionsSettingsStage
+            onClose={() => onNavigate("launchpad")}
+          />
+        )}
+      {nav === "accounts" &&
+        !contentModalInstance &&
+        !newVersionStageOpen &&
+        !settingsModalInstance && (
+          <PlayerWardrobeAccountStage
+            initialTab={accountStageInitialTab}
+            onClose={() => onNavigate("launchpad")}
+          />
+        )}
       <ErrorModal />
+
+      {(Boolean(safetyReport?.issues.length) || stickyKeysAlertVisible) && (
+        <div
+          className="pointer-events-auto fixed top-11 left-4 z-25 w-[34rem] space-y-2"
+          style={{ maxWidth: "calc(100vw - var(--mc-hero-zone-w) - 24px)" }}
+        >
+          {safetyReport && safetyReport.issues.length > 0 && (
+            <EnvironmentBanner report={safetyReport} />
+          )}
+          <StickyKeysBanner visible={stickyKeysAlertVisible} />
+        </div>
+      )}
+
+      {taskDrawerOpen && (
+        <div
+          className="mc-slab pointer-events-auto fixed bottom-4 z-35 w-full max-w-lg p-3"
+          style={{ right: "var(--mc-hero-zone-w)" }}
+        >
+          <div className="mb-2 flex items-center justify-between border-b-2 border-[#555555] pb-1.5 shadow-[0_2px_0_0_#ffffff]">
+            <span className="flex items-center gap-1.5 text-xs font-black text-[#262626]">
+              <McSpriteIcon name="hopper" size={14} />
+              <span>下载与任务</span>
+            </span>
+            <button
+              type="button"
+              onClick={onCloseTaskDrawer}
+              className="mc-chest-btn flex h-6 w-6 items-center justify-center"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <TaskQueuePanel />
+        </div>
+      )}
 
       {activeCrashReport && (
         <CrashReportModal
@@ -129,10 +252,37 @@ export function AppOverlayStack({
         />
       )}
 
-      {showNewModal && (
-        <NewInstanceModal
-          onClose={onCloseNewModal}
-          onCreated={onCreatedInstance}
+      {newVersionStageOpen && (
+        <CraftingNewVersionStage
+          onClose={onCloseNewVersionStage}
+          onCreatedInstance={(id) => void onCreatedInstance(id)}
+          onOpenModpackLocal={onOpenModpackLocal}
+        />
+      )}
+
+      {downloadStageOpen && (
+        <EnchantingDownloadStage
+          instances={allInstances}
+          initialTab={downloadStageTab}
+          initialTargetInstanceId={selectedInstanceId}
+          onClose={onCloseDownloadStage}
+          onOpenNewVersion={onOpenNewVersionStage}
+          onOpenModpackOnline={onOpenModpackOnline}
+          onOpenModpackLocal={onOpenModpackLocal}
+          onOpenBlockedSession={onOpenBlockedSession}
+        />
+      )}
+
+      {multiplayerStageOpen && (
+        <NetherPortalMultiplayerStage
+          instances={allInstances}
+          selectedInstanceId={selectedInstanceId}
+          roomState={p2pRoomState}
+          activeAccountId={activeAccountId}
+          selfSkinDataUrl={selfSkinDataUrl}
+          onClose={onCloseMultiplayerStage}
+          onLaunchedInstance={onLaunchedP2pInstance}
+          onRequireAccount={onRequireAccount}
         />
       )}
 
@@ -149,6 +299,7 @@ export function AppOverlayStack({
           key={contentModalInstance.id}
           instance={contentModalInstance}
           initialTab={contentModalInitialTab}
+          visualMedia={contentVisualMedia}
           onClose={onCloseContentModal}
           onOpenComponents={() =>
             onOpenComponentsModal(contentModalInstance.id)
@@ -189,17 +340,17 @@ export function AppOverlayStack({
         <button
           type="button"
           onClick={() => onSetBlockedMinimized(false)}
-          className={`mc-btn-3d fixed right-5 z-[65] flex items-center gap-2 px-4 py-2.5 text-xs font-semibold shadow-2xl ${
+          style={{ right: "var(--mc-hero-zone-w)" }}
+          className={`mc-btn-3d fixed z-[65] flex items-center gap-2 px-3.5 py-2 text-xs font-black ${
             minimizedBlockedData?.allCaptured
-              ? "text-emerald-200"
-              : "text-amber-200"
+              ? "mc-chest-btn-primary"
+              : "mc-chest-btn-amber"
           } ${logDrawerInstance ? "bottom-[21rem]" : "bottom-20"}`}
         >
-          {minimizedBlockedData?.allCaptured ? (
-            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-          ) : (
-            <FolderSearch className="h-4 w-4 animate-pulse text-amber-400" />
-          )}
+          <McSpriteIcon
+            name={minimizedBlockedData?.allCaptured ? "emerald" : "hopper"}
+            size={15}
+          />
           <span>
             {minimizedBlockedData?.allCaptured
               ? `手动下载已完成 (${minimizedBlockedData.totalCount}/${minimizedBlockedData.totalCount})`
@@ -233,7 +384,7 @@ export function AppOverlayStack({
       />
 
       {settingsModalInstance && (
-        <InstanceSettingsModal
+        <VanillaInstanceOptionsStage
           key={settingsModalInstance.id}
           instance={settingsModalInstance}
           onClose={onCloseSettingsModal}

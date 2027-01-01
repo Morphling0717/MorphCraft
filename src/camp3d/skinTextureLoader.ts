@@ -1,5 +1,45 @@
 import { CanvasTexture, NearestFilter } from "three";
 
+function hasTransparency(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  w: number,
+  h: number,
+): boolean {
+  const data = ctx.getImageData(x0, y0, w, h).data;
+  for (let i = 3; i < data.length; i += 4) {
+    if (data[i] !== 0xff) return true;
+  }
+  return false;
+}
+
+function fixOpaqueSkin(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  format1_8: boolean,
+): void {
+  const checkH = format1_8 ? width : width / 2;
+  if (hasTransparency(ctx, 0, 0, width, checkH)) return;
+  const s = width / 64;
+  const clear = (x: number, y: number, w: number, h: number) =>
+    ctx.clearRect(x * s, y * s, w * s, h * s);
+  clear(40, 0, 16, 8);
+  clear(32, 8, 32, 8);
+  if (format1_8) {
+    clear(4, 32, 8, 4);
+    clear(0, 36, 16, 12);
+    clear(20, 32, 16, 4);
+    clear(16, 36, 24, 12);
+    clear(44, 32, 8, 4);
+    clear(40, 36, 24, 12);
+    clear(4, 48, 8, 4);
+    clear(0, 52, 16, 12);
+    clear(52, 48, 8, 4);
+    clear(48, 52, 16, 12);
+  }
+}
+
 /**
  * Converts both modern 64x64 / HD 1:1 skins AND legacy 64x32 2:1 skins into a normalized square
  * pixel-crisp `CanvasTexture` compatible with `skinview3d`'s `PlayerObject`.
@@ -13,7 +53,7 @@ export function createNormalizedSkinTexture(
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext("2d")!;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
   ctx.imageSmoothingEnabled = false;
   ctx.clearRect(0, 0, size, size);
 
@@ -46,8 +86,10 @@ export function createNormalizedSkinTexture(
     copyPart(44, 20, 4, 12, 36, 52);
     copyPart(48, 20, 4, 12, 32, 52);
     copyPart(52, 20, 4, 12, 44, 52);
+    fixOpaqueSkin(ctx, size, false);
   } else {
     ctx.drawImage(img, 0, 0, size, size);
+    fixOpaqueSkin(ctx, size, true);
   }
 
   const tex = new CanvasTexture(canvas);

@@ -73,7 +73,7 @@ impl Database {
              ORDER BY id ASC",
         )
         .bind(instance_id)
-        .fetch_all(self.pool())
+        .fetch_all(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -90,7 +90,7 @@ impl Database {
 
     pub async fn list_all_pending_mutation_jsons(&self) -> AppResult<Vec<String>> {
         let rows = sqlx::query("SELECT mutation_json FROM pending_instance_mutations")
-            .fetch_all(self.pool())
+            .fetch_all(self.read_pool())
             .await
             .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(rows.into_iter().map(|r| r.get("mutation_json")).collect())
@@ -113,58 +113,5 @@ impl Database {
             .await
             .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(res.rows_affected() > 0)
-    }
-
-    pub async fn clear_pending_mutations(&self, instance_id: &str) -> AppResult<u64> {
-        let mut tx = self.begin_immediate().await?;
-        let res = sqlx::query("DELETE FROM pending_instance_mutations WHERE instance_id = ?")
-            .bind(instance_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        Ok(res.rows_affected())
-    }
-
-    pub async fn take_all_pending_mutations(
-        &self,
-        instance_id: &str,
-    ) -> AppResult<Vec<PendingMutationRow>> {
-        let mut tx = self.begin_immediate().await?;
-        let rows = sqlx::query(
-            "SELECT id, instance_id, mutation_json, created_at
-             FROM pending_instance_mutations
-             WHERE instance_id = ?
-             ORDER BY id ASC",
-        )
-        .bind(instance_id)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        let list: Vec<PendingMutationRow> = rows
-            .into_iter()
-            .map(|r| PendingMutationRow {
-                id: r.get("id"),
-                instance_id: r.get("instance_id"),
-                mutation_json: r.get("mutation_json"),
-                created_at: r.get("created_at"),
-            })
-            .collect();
-
-        if !list.is_empty() {
-            sqlx::query("DELETE FROM pending_instance_mutations WHERE instance_id = ?")
-                .bind(instance_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| AppError::Database(e.to_string()))?;
-        }
-
-        tx.commit()
-            .await
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        Ok(list)
     }
 }

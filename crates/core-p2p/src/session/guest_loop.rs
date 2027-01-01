@@ -41,10 +41,11 @@ pub(super) async fn run_guest_monitor_loop(
     guest_sync_endpoint: Arc<RwLock<Option<GuestSyncEndpoint>>>,
     cancel: CancellationToken,
 ) {
-    let mut discovery_tick = tokio::time::interval(Duration::from_millis(1500));
-    discovery_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    const FAST_DISCOVERY_LADDER_MS: &[u64] = &[150, 250, 400, 650, 900];
+    let mut ladder_step = 0usize;
 
     let mut negotiated_host: Option<(String, u16)> = None;
+    let mut persistent_client: Option<ScaffoldingClient<tokio::net::TcpStream>> = None;
     let mut protocol_negotiated = false;
     let mut current_forwarded_host_port: Option<u16> = None;
     let mut peer_supports_sync = false;
@@ -52,10 +53,21 @@ pub(super) async fn run_guest_monitor_loop(
     let mut last_heartbeat = tokio::time::Instant::now() - PLAYER_HEARTBEAT_INTERVAL;
 
     loop {
-        tokio::select! {
-            _ = cancel.cancelled() => break,
-            _ = discovery_tick.tick() => {}
+        if ladder_step > 0 {
+            let delay_ms = if protocol_negotiated {
+                1500
+            } else {
+                FAST_DISCOVERY_LADDER_MS
+                    .get(ladder_step.saturating_sub(1))
+                    .copied()
+                    .unwrap_or(1000)
+            };
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+            }
         }
+        ladder_step = ladder_step.saturating_add(1);
 
         if cancel.is_cancelled() {
             break;
@@ -119,71 +131,94 @@ pub(super) async fn run_guest_monitor_loop(
             .is_none_or(|(ip, port)| ip != &host_ep.host_ipv4 || *port != host_ep.scaffolding_port);
         if endpoint_changed {
             protocol_negotiated = false;
+            persistent_client = None;
         }
 
         if endpoint_changed
             || !protocol_negotiated
             || last_heartbeat.elapsed() >= Duration::from_secs(3)
         {
-            match socks5_connect(socks5_addr, &host_ep.host_ipv4, host_ep.scaffolding_port).await {
-                Ok(stream) => {
-                    let mut client = ScaffoldingClient::new(stream);
-                    if endpoint_changed || !protocol_negotiated {
-                        let _ = client.ping(b"mc-ping").await;
-                        match client.negotiate_protocols().await {
-                            Ok(exts) => {
-                                protocol_negotiated = true;
-                                peer_supports_sync =
-                                    exts.iter().any(|e| e == PROTO_ROOM_MANIFEST_V1)
-                                        && exts.iter().any(|e| e == PROTO_BLOB_CHUNK_V1);
-                                if peer_supports_sync {
-                                    *guest_sync_endpoint.write() = Some(GuestSyncEndpoint {
-                                        socks5_addr,
-                                        host_ipv4: host_ep.host_ipv4.clone(),
-                                        scaffolding_port: host_ep.scaffolding_port,
-                                    });
-                                    if let Ok(raw) = client.fetch_room_manifest_raw().await
-                                        && let Ok(manifest) =
-                                            serde_json::from_slice::<RoomSyncManifest>(&raw)
-                                        && validate_room_manifest(&manifest).is_ok()
-                                    {
-                                        *cached_manifest.write() = Some(manifest);
-                                    }
-                                } else {
-                                    *guest_sync_endpoint.write() = None;
-                                    *cached_manifest.write() = None;
+            if persistent_client.is_none()
+                && let Ok(stream) =
+                    socks5_connect(socks5_addr, &host_ep.host_ipv4, host_ep.scaffolding_port).await
+            {
+                persistent_client = Some(ScaffoldingClient::new(stream));
+            }
+
+            if let Some(mut client) = persistent_client.take() {
+                let mut keep_alive = true;
+                if endpoint_changed || !protocol_negotiated {
+                    let _ = client.ping(b"mc-ping").await;
+                    match client.negotiate_protocols().await {
+                        Ok(exts) => {
+                            protocol_negotiated = true;
+                            peer_supports_sync = exts.iter().any(|e| e == PROTO_ROOM_MANIFEST_V1)
+                                && exts.iter().any(|e| e == PROTO_BLOB_CHUNK_V1);
+                            if peer_supports_sync {
+                                *guest_sync_endpoint.write() = Some(GuestSyncEndpoint {
+                                    socks5_addr,
+                                    host_ipv4: host_ep.host_ipv4.clone(),
+                                    scaffolding_port: host_ep.scaffolding_port,
+                                });
+                                if let Ok(raw) = client.fetch_room_manifest_raw().await
+                                    && let Ok(manifest) =
+                                        serde_json::from_slice::<RoomSyncManifest>(&raw)
+                                    && validate_room_manifest(&manifest).is_ok()
+                                {
+                                    *cached_manifest.write() = Some(manifest);
                                 }
-                                negotiated_host =
-                                    Some((host_ep.host_ipv4.clone(), host_ep.scaffolding_port));
+                            } else {
+                                *guest_sync_endpoint.write() = None;
+                                *cached_manifest.write() = None;
                             }
-                            Err(err) => {
-                                debug!(error = %err, "Transient Scaffolding protocol negotiation failure; will retry");
-                            }
+                            negotiated_host =
+                                Some((host_ep.host_ipv4.clone(), host_ep.scaffolding_port));
+                        }
+                        Err(err) => {
+                            keep_alive = false;
+                            debug!(error = %err, "Transient Scaffolding protocol negotiation failure; will retry");
                         }
                     }
+                }
 
-                    let _ = client
+                if keep_alive
+                    && client
                         .send_player_ping(&PlayerPingPayload {
                             name: guest_name.clone(),
                             machine_id: machine_id.clone(),
                             easytier_id: local_easytier_id.clone(),
                             vendor: VENDOR_STRING.to_string(),
                         })
-                        .await;
-                    last_heartbeat = tokio::time::Instant::now();
+                        .await
+                        .is_err()
+                {
+                    keep_alive = false;
+                }
+                last_heartbeat = tokio::time::Instant::now();
 
-                    let profiles = client.get_player_profiles().await.unwrap_or_default();
-                    let host_display = profiles
-                        .iter()
-                        .find(|p| p.kind.eq_ignore_ascii_case("HOST"))
-                        .map(|p| p.name.clone())
-                        .or_else(|| state_tx.borrow().host_name.clone())
-                        .unwrap_or_else(|| "房主".to_string());
+                let profiles = if keep_alive {
+                    match client.get_player_profiles().await {
+                        Ok(p) => p,
+                        Err(_) => {
+                            keep_alive = false;
+                            Vec::new()
+                        }
+                    }
+                } else {
+                    Vec::new()
+                };
+                let host_display = profiles
+                    .iter()
+                    .find(|p| p.kind.eq_ignore_ascii_case("HOST"))
+                    .map(|p| p.name.clone())
+                    .or_else(|| state_tx.borrow().host_name.clone())
+                    .unwrap_or_else(|| "房主".to_string());
 
-                    // Strictly distinguish `Ok(None)` (Host explicitly closed/hasn't opened LAN: status 32)
-                    // from `Err(_)` (transient heartbeat timeout): NEVER tear down an active GuestLanProxy
-                    // on a transient timeout while the player is inside Minecraft!
-                    let resolved_host_port = match client.get_server_port().await {
+                // Strictly distinguish `Ok(None)` (Host explicitly closed/hasn't opened LAN: status 32)
+                // from `Err(_)` (transient heartbeat timeout): NEVER tear down an active GuestLanProxy
+                // on a transient timeout while the player is inside Minecraft!
+                let resolved_host_port = if keep_alive {
+                    match client.get_server_port().await {
                         Ok(authoritative_port) => {
                             consecutive_poll_failures = 0;
                             if authoritative_port != current_forwarded_host_port {
@@ -219,6 +254,7 @@ pub(super) async fn run_guest_monitor_loop(
                             authoritative_port
                         }
                         Err(err) => {
+                            keep_alive = false;
                             consecutive_poll_failures = consecutive_poll_failures.saturating_add(1);
                             debug!(
                                 error = %err,
@@ -227,65 +263,70 @@ pub(super) async fn run_guest_monitor_loop(
                             );
                             current_forwarded_host_port
                         }
-                    };
-
-                    let local_port = guest_proxy.lock().await.as_ref().map(|p| p.local_port());
-                    let manifest_name = cached_manifest
-                        .read()
-                        .as_ref()
-                        .map(|m| m.instance_name.clone());
-
-                    let mut next = state_tx.borrow().clone();
-                    next.host_name = Some(host_display);
-                    next.host_instance_name = manifest_name;
-                    next.peer_supports_sync = peer_supports_sync;
-                    next.sync_enabled = peer_supports_sync;
-                    next.host_lan_port = resolved_host_port;
-                    next.guest_local_port = local_port;
-                    next.guest_local_address = local_port.map(|p| format!("127.0.0.1:{p}"));
-                    next.connection_kind = host_ep.connection_kind;
-                    next.host_rtt_ms = host_ep.rtt_ms;
-                    if let Some(lp) = local_peer {
-                        if !lp.ipv4.is_empty() {
-                            next.local_virtual_ipv4 = Some(lp.ipv4.clone());
-                        }
-                        if !lp.nat_type.is_empty() {
-                            next.local_nat_type = Some(lp.nat_type.clone());
-                        }
                     }
-                    next.phase = if local_port.is_some() {
-                        P2pRoomPhase::GuestReady
+                } else {
+                    consecutive_poll_failures = consecutive_poll_failures.saturating_add(1);
+                    current_forwarded_host_port
+                };
+
+                if keep_alive {
+                    persistent_client = Some(client);
+                }
+
+                let local_port = guest_proxy.lock().await.as_ref().map(|p| p.local_port());
+                let manifest_name = cached_manifest
+                    .read()
+                    .as_ref()
+                    .map(|m| m.instance_name.clone());
+
+                let mut next = state_tx.borrow().clone();
+                next.host_name = Some(host_display);
+                next.host_instance_name = manifest_name;
+                next.peer_supports_sync = peer_supports_sync;
+                next.sync_enabled = peer_supports_sync;
+                next.host_lan_port = resolved_host_port;
+                next.guest_local_port = local_port;
+                next.guest_local_address = local_port.map(|p| format!("127.0.0.1:{p}"));
+                next.connection_kind = host_ep.connection_kind;
+                next.host_rtt_ms = host_ep.rtt_ms;
+                if let Some(lp) = local_peer {
+                    if !lp.ipv4.is_empty() {
+                        next.local_virtual_ipv4 = Some(lp.ipv4.clone());
+                    }
+                    if !lp.nat_type.is_empty() {
+                        next.local_nat_type = Some(lp.nat_type.clone());
+                    }
+                }
+                next.phase = if local_port.is_some() {
+                    P2pRoomPhase::GuestReady
+                } else {
+                    P2pRoomPhase::GuestWaitingHostLan
+                };
+                if !profiles.is_empty() {
+                    next.players = merge_profiles_with_peers(&profiles, &peers, &machine_id);
+                }
+                next.error_message =
+                    if consecutive_poll_failures >= MAX_TRANSIENT_HEARTBEAT_FAILURES {
+                        Some("与房主控制通道心跳超时，正在后台重试...".to_string())
                     } else {
-                        P2pRoomPhase::GuestWaitingHostLan
+                        None
                     };
-                    if !profiles.is_empty() {
-                        next.players = merge_profiles_with_peers(&profiles, &peers, &machine_id);
-                    }
+                next.updated_at_ms = SafeJsUint::new_saturating(unix_timestamp_ms());
+                state_tx.send_replace(next);
+            } else {
+                if negotiated_host.is_some() {
+                    consecutive_poll_failures = consecutive_poll_failures.saturating_add(1);
+                }
+                debug!(
+                    consecutive_poll_failures,
+                    "Guest Scaffolding poll over SOCKS5 not ready or timed out"
+                );
+                if consecutive_poll_failures >= MAX_TRANSIENT_HEARTBEAT_FAILURES {
+                    let mut next = state_tx.borrow().clone();
                     next.error_message =
-                        if consecutive_poll_failures >= MAX_TRANSIENT_HEARTBEAT_FAILURES {
-                            Some("与房主控制通道心跳超时，正在后台重试...".to_string())
-                        } else {
-                            None
-                        };
+                        Some("与房主虚拟通道连接不稳定，正在自动重连...".to_string());
                     next.updated_at_ms = SafeJsUint::new_saturating(unix_timestamp_ms());
                     state_tx.send_replace(next);
-                }
-                Err(err) => {
-                    if negotiated_host.is_some() {
-                        consecutive_poll_failures = consecutive_poll_failures.saturating_add(1);
-                    }
-                    debug!(
-                        error = %err,
-                        consecutive_poll_failures,
-                        "Guest Scaffolding poll over SOCKS5 not ready or timed out"
-                    );
-                    if consecutive_poll_failures >= MAX_TRANSIENT_HEARTBEAT_FAILURES {
-                        let mut next = state_tx.borrow().clone();
-                        next.error_message =
-                            Some("与房主虚拟通道连接不稳定，正在自动重连...".to_string());
-                        next.updated_at_ms = SafeJsUint::new_saturating(unix_timestamp_ms());
-                        state_tx.send_replace(next);
-                    }
                 }
             }
         }

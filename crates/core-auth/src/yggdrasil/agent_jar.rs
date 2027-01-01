@@ -1,5 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
@@ -7,6 +10,7 @@ use core_net::{
     CandidateUrl, DownloadRequest, ExpectedHash, MirrorPreference, NetClient, UpstreamPool,
 };
 use core_types::{AppError, AppResult};
+use parking_lot::RwLock;
 use serde::Deserialize;
 use tracing::{info, warn};
 
@@ -16,6 +20,37 @@ const AUTHLIB_INJECTOR_BMCLAPI_LATEST: &str =
     "https://bmclapi2.bangbang93.com/mirrors/authlib-injector/artifact/latest.json";
 const AUTHLIB_INJECTOR_OFFICIAL_LATEST: &str =
     "https://authlib-injector.yushi.moe/artifact/latest.json";
+const AUTHLIB_UPDATE_CHECK_TTL: Duration = Duration::from_secs(12 * 3600);
+
+#[derive(Clone)]
+struct CachedAuthlibStamp {
+    dir: PathBuf,
+    jar_path: PathBuf,
+    size: u64,
+    mtime_ms: u64,
+    checked_at: Instant,
+}
+
+static AUTHLIB_WARM_STAMP: OnceLock<RwLock<Option<CachedAuthlibStamp>>> = OnceLock::new();
+static AUTHLIB_BG_UPDATE_INFLIGHT: AtomicBool = AtomicBool::new(false);
+
+fn authlib_warm_stamp() -> &'static RwLock<Option<CachedAuthlibStamp>> {
+    AUTHLIB_WARM_STAMP.get_or_init(|| RwLock::new(None))
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() < 4096 {
+        return None;
+    }
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    Some((meta.len(), mtime_ms))
+}
 
 #[derive(Debug, Deserialize)]
 struct AuthlibArtifactLatest {
@@ -38,6 +73,16 @@ pub fn build_authlib_injector_metadata_candidates(
             url: AUTHLIB_INJECTOR_OFFICIAL_LATEST.to_string(),
             pool: UpstreamPool::Official,
         }],
+        MirrorPreference::OfficialFirst => vec![
+            CandidateUrl {
+                url: AUTHLIB_INJECTOR_OFFICIAL_LATEST.to_string(),
+                pool: UpstreamPool::Official,
+            },
+            CandidateUrl {
+                url: AUTHLIB_INJECTOR_BMCLAPI_LATEST.to_string(),
+                pool: UpstreamPool::Bmclapi,
+            },
+        ],
         MirrorPreference::SmartDomestic => vec![
             CandidateUrl {
                 url: AUTHLIB_INJECTOR_BMCLAPI_LATEST.to_string(),
@@ -82,23 +127,37 @@ pub fn build_authlib_injector_download_candidates_with_pref(
 
     let mut out = Vec::with_capacity(2);
     if let Some(rel) = raw_download_url.strip_prefix(BMCL_PREFIX) {
-        out.push(CandidateUrl {
+        let bmcl = CandidateUrl {
             url: raw_download_url.to_string(),
             pool: UpstreamPool::Bmclapi,
-        });
-        out.push(CandidateUrl {
+        };
+        let off = CandidateUrl {
             url: format!("{OFFICIAL_PREFIX}{rel}"),
             pool: UpstreamPool::Official,
-        });
+        };
+        if mirror_pref == MirrorPreference::OfficialFirst {
+            out.push(off);
+            out.push(bmcl);
+        } else {
+            out.push(bmcl);
+            out.push(off);
+        }
     } else if let Some(rel) = raw_download_url.strip_prefix(OFFICIAL_PREFIX) {
-        out.push(CandidateUrl {
+        let bmcl = CandidateUrl {
             url: format!("{BMCL_PREFIX}{rel}"),
             pool: UpstreamPool::Bmclapi,
-        });
-        out.push(CandidateUrl {
+        };
+        let off = CandidateUrl {
             url: raw_download_url.to_string(),
             pool: UpstreamPool::Official,
-        });
+        };
+        if mirror_pref == MirrorPreference::OfficialFirst {
+            out.push(off);
+            out.push(bmcl);
+        } else {
+            out.push(bmcl);
+            out.push(off);
+        }
     } else {
         out.push(CandidateUrl {
             url: raw_download_url.to_string(),
@@ -110,6 +169,8 @@ pub fn build_authlib_injector_download_candidates_with_pref(
 
 /// Ensures versioned `authlib-injector-<ver>.jar` exists under `store/libraries/cn/yushi/authlib-injector/`
 /// (versioned path avoids Windows `os error 32` file locks when dual-launching).
+/// Fast-path (`< 0.3 ms`): reuses a verified local JAR via `(size, mtime_ms)` stamp for 12 hours,
+/// refreshing `latest.json` silently in the background when due.
 pub async fn ensure_authlib_injector_jar(
     net: &NetClient,
     store_libraries_dir: &Path,
@@ -118,8 +179,65 @@ pub async fn ensure_authlib_injector_jar(
         .join("cn")
         .join("yushi")
         .join("authlib-injector");
-    fs::create_dir_all(&dir).map_err(|e| AppError::io("创建 authlib-injector 目录", e))?;
+    let norm_dir = dunce::simplified(&dir).to_path_buf();
 
+    let warm_candidate = authlib_warm_stamp().read().clone();
+    let dir_for_probe = dir.clone();
+    let norm_dir_for_probe = norm_dir.clone();
+    let local_probe = tokio::task::spawn_blocking(move || -> AppResult<Option<(PathBuf, bool)>> {
+        fs::create_dir_all(&dir_for_probe)
+            .map_err(|e| AppError::io("创建 authlib-injector 目录", e))?;
+        if let Some(warm) = warm_candidate
+            && warm.dir == norm_dir_for_probe
+            && let Some((sz, mt)) = file_stamp(&warm.jar_path)
+            && sz == warm.size
+            && mt == warm.mtime_ms
+        {
+            let needs_bg = warm.checked_at.elapsed() >= AUTHLIB_UPDATE_CHECK_TTL;
+            return Ok(Some((warm.jar_path, needs_bg)));
+        }
+        if let Some(existing) = find_latest_local_authlib_jar(&dir_for_probe)
+            && let Some((sz, mt)) = file_stamp(&existing)
+        {
+            *authlib_warm_stamp().write() = Some(CachedAuthlibStamp {
+                dir: norm_dir_for_probe,
+                jar_path: existing.clone(),
+                size: sz,
+                mtime_ms: mt,
+                checked_at: Instant::now(),
+            });
+            return Ok(Some((existing, true)));
+        }
+        Ok(None)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("检查本地 authlib-injector 线程异常: {e}")))??;
+
+    if let Some((ready_jar, needs_bg_refresh)) = local_probe {
+        if needs_bg_refresh
+            && AUTHLIB_BG_UPDATE_INFLIGHT
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            let net_bg = net.clone();
+            let dir_bg = dir.clone();
+            let norm_bg = norm_dir.clone();
+            tokio::spawn(async move {
+                let _ = fetch_and_update_authlib_injector_jar(&net_bg, &dir_bg, &norm_bg).await;
+                AUTHLIB_BG_UPDATE_INFLIGHT.store(false, Ordering::Release);
+            });
+        }
+        return Ok(ready_jar);
+    }
+
+    fetch_and_update_authlib_injector_jar(net, &dir, &norm_dir).await
+}
+
+async fn fetch_and_update_authlib_injector_jar(
+    net: &NetClient,
+    dir: &Path,
+    norm_dir: &Path,
+) -> AppResult<PathBuf> {
     let pref = net.mirror_preference();
     let candidates = build_authlib_injector_metadata_candidates(pref);
 
@@ -175,12 +293,31 @@ pub async fn ensure_authlib_injector_jar(
                 is_long_tail: false,
             };
             net.download_file(&req, None).await?;
+            let dst_for_stamp = dst.clone();
+            let norm_owned = norm_dir.to_path_buf();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some((sz, mt)) = file_stamp(&dst_for_stamp) {
+                    *authlib_warm_stamp().write() = Some(CachedAuthlibStamp {
+                        dir: norm_owned,
+                        jar_path: dst_for_stamp,
+                        size: sz,
+                        mtime_ms: mt,
+                        checked_at: Instant::now(),
+                    });
+                }
+            })
+            .await;
             info!(version = %latest.version, path = %dst.display(), "authlib-injector ready");
             Ok(dst)
         }
         Err(err) => {
-            // Offline fallback: reuse highest semantic version cached jar in the directory
-            if let Some(existing) = find_latest_local_authlib_jar(&dir) {
+            let dir_owned = dir.to_path_buf();
+            let existing_opt =
+                tokio::task::spawn_blocking(move || find_latest_local_authlib_jar(&dir_owned))
+                    .await
+                    .ok()
+                    .flatten();
+            if let Some(existing) = existing_opt {
                 warn!(error = %err, fallback = %existing.display(), "Using cached authlib-injector offline");
                 return Ok(existing);
             }

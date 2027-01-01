@@ -1,3 +1,4 @@
+mod bounded_bytes;
 mod metadata_json;
 mod platform_api;
 mod singleflight;
@@ -9,6 +10,7 @@ mod verify;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use core_types::{AppResult, NetworkProxyConfig};
@@ -31,13 +33,30 @@ pub use self::verify::{
     verify_file_sha512,
 };
 
+fn encode_mirror_pref(pref: MirrorPreference) -> u8 {
+    match pref {
+        MirrorPreference::SmartDomestic => 0,
+        MirrorPreference::OfficialFirst => 1,
+        MirrorPreference::OfficialOnly => 2,
+    }
+}
+
+fn decode_mirror_pref(raw: u8) -> MirrorPreference {
+    match raw {
+        1 => MirrorPreference::OfficialFirst,
+        2 => MirrorPreference::OfficialOnly,
+        _ => MirrorPreference::SmartDomestic,
+    }
+}
+
 #[derive(Clone)]
 pub struct NetClient {
     pub(self) http: HttpClientPair,
     pub(self) gates: PoolGateManager,
     pub(self) bandwidth: GlobalBandwidthTracker,
     pub(self) inflight: Arc<DashMap<PathBuf, broadcast::Sender<SingleflightOutcome>>>,
-    pub(self) mirror_pref: MirrorPreference,
+    pub(self) inflight_json: Arc<DashMap<String, broadcast::Sender<Result<bytes::Bytes, String>>>>,
+    pub(self) mirror_pref: Arc<AtomicU8>,
     pub(self) test_stall_override: Option<(Duration, f64)>,
 }
 
@@ -52,7 +71,8 @@ impl NetClient {
             gates: PoolGateManager::new(bmclapi_concurrency),
             bandwidth: GlobalBandwidthTracker::new(),
             inflight: Arc::new(DashMap::new()),
-            mirror_pref,
+            inflight_json: Arc::new(DashMap::new()),
+            mirror_pref: Arc::new(AtomicU8::new(encode_mirror_pref(mirror_pref))),
             test_stall_override: None,
         })
     }
@@ -68,7 +88,12 @@ impl NetClient {
     }
 
     pub fn mirror_preference(&self) -> MirrorPreference {
+        decode_mirror_pref(self.mirror_pref.load(Ordering::Acquire))
+    }
+
+    pub fn set_mirror_preference(&self, pref: MirrorPreference) {
         self.mirror_pref
+            .store(encode_mirror_pref(pref), Ordering::Release);
     }
 
     pub fn pool_health_snapshots(&self) -> Vec<PoolHealthSnapshot> {

@@ -1,9 +1,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use core_types::{AppError, AppResult};
+use dashmap::DashMap;
+use dashmap::mapref::entry::Entry;
 use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
+use tokio::sync::broadcast;
 use tracing::debug;
 
 use crate::breaker::PoolLease;
@@ -14,9 +18,32 @@ use super::transport::{is_captive_portal_html, is_retryable_platform_error, pars
 use super::types::{MAX_METADATA_RESPONSE_BYTES, MetadataVerdict};
 use super::verify::read_bounded_bytes;
 
+struct JsonSingleflightLeaderGuard {
+    map: Arc<DashMap<String, broadcast::Sender<Result<Bytes, String>>>>,
+    key: String,
+    tx: broadcast::Sender<Result<Bytes, String>>,
+    outcome: Option<Result<Bytes, String>>,
+}
+
+impl JsonSingleflightLeaderGuard {
+    fn finish(mut self, outcome: Result<Bytes, String>) {
+        self.outcome = Some(outcome);
+    }
+}
+
+impl Drop for JsonSingleflightLeaderGuard {
+    fn drop(&mut self) {
+        self.map
+            .remove_if(&self.key, |_, existing| existing.same_channel(&self.tx));
+        if let Some(outcome) = self.outcome.take() {
+            let _ = self.tx.send(outcome);
+        }
+    }
+}
+
 impl NetClient {
-    /// Control-plane JSON fetch with staggered hedged fallback (350ms network hedge delay) and
-    /// `StaleMirrorNotSynced` piercing.
+    /// Control-plane JSON fetch with Singleflight coalescing, staggered hedged fallback
+    /// (350ms network hedge delay), and `StaleMirrorNotSynced` piercing.
     pub async fn fetch_json_with_verdict<T, F>(
         &self,
         official_url: &str,
@@ -26,9 +53,12 @@ impl NetClient {
         T: DeserializeOwned + Send + 'static,
         F: Fn(&T) -> MetadataVerdict + Send + Sync + 'static,
     {
-        let candidates = build_candidate_urls(official_url, self.mirror_pref);
+        let pref = self.mirror_preference();
+        let candidates = build_candidate_urls(official_url, pref);
+        let key = format!("{pref:?}|{official_url}");
         let verdict = Arc::new(verdict_fn);
-        self.fetch_json_candidates(&candidates, verdict).await
+        self.fetch_json_coalesced(key, &candidates, verdict, official_url)
+            .await
     }
 
     pub async fn fetch_json<T: DeserializeOwned + Send + 'static>(
@@ -46,8 +76,94 @@ impl NetClient {
         fn accept_any<T>(_: &T) -> MetadataVerdict {
             MetadataVerdict::Accept
         }
-        self.fetch_json_candidates(candidates, Arc::new(accept_any::<T>))
+        let mut key = String::from("cands");
+        for c in candidates {
+            key.push('|');
+            key.push_str(&format!("{:?}:{}", c.pool, c.url));
+        }
+        let label = candidates
+            .first()
+            .map(|c| c.url.as_str())
+            .unwrap_or("candidates");
+        self.fetch_json_coalesced(key, candidates, Arc::new(accept_any::<T>), label)
             .await
+    }
+
+    async fn fetch_json_coalesced<T, F>(
+        &self,
+        key: String,
+        candidates: &[CandidateUrl],
+        verdict: Arc<F>,
+        context_label: &str,
+    ) -> AppResult<T>
+    where
+        T: DeserializeOwned + Send + 'static,
+        F: Fn(&T) -> MetadataVerdict + Send + Sync + 'static,
+    {
+        if candidates.is_empty() {
+            return Err(AppError::Validation(
+                "未提供有效的元数据候选 URL".to_string(),
+            ));
+        }
+
+        loop {
+            enum SlotAction {
+                Leader(JsonSingleflightLeaderGuard),
+                Follower(broadcast::Receiver<Result<Bytes, String>>),
+            }
+
+            let action = match self.inflight_json.entry(key.clone()) {
+                Entry::Occupied(occ) => SlotAction::Follower(occ.get().subscribe()),
+                Entry::Vacant(vac) => {
+                    let (tx, _rx) = broadcast::channel(4);
+                    vac.insert(tx.clone());
+                    SlotAction::Leader(JsonSingleflightLeaderGuard {
+                        map: self.inflight_json.clone(),
+                        key: key.clone(),
+                        tx,
+                        outcome: None,
+                    })
+                }
+            };
+
+            match action {
+                SlotAction::Follower(mut rx) => match rx.recv().await {
+                    Ok(Ok(raw_bytes)) => {
+                        if let Ok(parsed) = serde_json::from_slice::<T>(&raw_bytes)
+                            && matches!(verdict(&parsed), MetadataVerdict::Accept)
+                        {
+                            return Ok(parsed);
+                        }
+                        return self.fetch_json_candidates(candidates, verdict).await;
+                    }
+                    Ok(Err(detail)) => {
+                        return Err(AppError::Network {
+                            context: format!("拉取元数据 ({context_label})"),
+                            detail,
+                        });
+                    }
+                    Err(_) => {
+                        // Leader dropped/canceled before finishing; retry election
+                        continue;
+                    }
+                },
+                SlotAction::Leader(guard) => {
+                    match self
+                        .fetch_json_candidates_with_bytes(candidates, verdict)
+                        .await
+                    {
+                        Ok((parsed, raw_bytes)) => {
+                            guard.finish(Ok(raw_bytes));
+                            return Ok(parsed);
+                        }
+                        Err(err) => {
+                            guard.finish(Err(err.to_string()));
+                            return Err(err);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Fetches an explicit HTML document directly (e.g. `optifine.net/adloadx`) without treating
@@ -192,7 +308,7 @@ impl NetClient {
     /// Fetches a small UTF-8 text payload (e.g. `.sha1` sidecar or metadata XML) with mirror failover,
     /// 8s response-header timeout, dead local proxy bypass, and pool health tracking.
     pub async fn fetch_text(&self, official_url: &str) -> AppResult<String> {
-        let candidates = build_candidate_urls(official_url, self.mirror_pref);
+        let candidates = build_candidate_urls(official_url, self.mirror_preference());
         let ordered = self.order_candidates(&candidates);
         let mut last_err = AppError::Network {
             context: format!("请求文本资源 ({official_url})"),
@@ -272,6 +388,20 @@ impl NetClient {
         candidates: &[CandidateUrl],
         verdict: Arc<F>,
     ) -> AppResult<T>
+    where
+        T: DeserializeOwned + Send + 'static,
+        F: Fn(&T) -> MetadataVerdict + Send + Sync + 'static,
+    {
+        self.fetch_json_candidates_with_bytes(candidates, verdict)
+            .await
+            .map(|(parsed, _)| parsed)
+    }
+
+    async fn fetch_json_candidates_with_bytes<T, F>(
+        &self,
+        candidates: &[CandidateUrl],
+        verdict: Arc<F>,
+    ) -> AppResult<(T, Bytes)>
     where
         T: DeserializeOwned + Send + 'static,
         F: Fn(&T) -> MetadataVerdict + Send + Sync + 'static,
@@ -390,7 +520,7 @@ impl NetClient {
         cand: &CandidateUrl,
         verdict: &F,
         fresh_connection: bool,
-    ) -> AppResult<T>
+    ) -> AppResult<(T, Bytes)>
     where
         T: DeserializeOwned,
         F: Fn(&T) -> MetadataVerdict,
@@ -406,7 +536,7 @@ impl NetClient {
         cand: &CandidateUrl,
         verdict: &F,
         fresh_connection: bool,
-    ) -> AppResult<T>
+    ) -> AppResult<(T, Bytes)>
     where
         T: DeserializeOwned,
         F: Fn(&T) -> MetadataVerdict,
@@ -452,16 +582,18 @@ impl NetClient {
             });
         }
 
-        let bytes = read_bounded_bytes(
-            resp,
-            MAX_METADATA_RESPONSE_BYTES,
-            Duration::from_secs(20),
-            &cand.url,
-        )
-        .await
-        .inspect_err(|_| {
-            self.gates.record_transient_failure(cand.pool);
-        })?;
+        let bytes = Bytes::from(
+            read_bounded_bytes(
+                resp,
+                MAX_METADATA_RESPONSE_BYTES,
+                Duration::from_secs(20),
+                &cand.url,
+            )
+            .await
+            .inspect_err(|_| {
+                self.gates.record_transient_failure(cand.pool);
+            })?,
+        );
 
         let parsed: T = serde_json::from_slice(&bytes).map_err(|e| {
             self.gates.record_transient_failure(cand.pool);
@@ -474,7 +606,7 @@ impl NetClient {
         match verdict(&parsed) {
             MetadataVerdict::Accept => {
                 self.gates.record_success(cand.pool);
-                Ok(parsed)
+                Ok((parsed, bytes))
             }
             MetadataVerdict::StaleMirrorNotSynced => Err(AppError::Network {
                 context: format!("镜像源暂未同步 ({})", cand.url),

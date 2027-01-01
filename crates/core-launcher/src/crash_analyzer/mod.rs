@@ -171,7 +171,7 @@ impl CrashAnalyzerEngine {
         if (issues.is_empty()
             || matches!(
                 bundle.exit_code,
-                -1073740791 | -805306369 | -1073741515 | 137
+                -1073740791 | -805306369 | -1073741515 | -1073741701 | 137
             ))
             && let Some(prior_issue) = diagnose_exit_code_hardware_prior(
                 bundle.exit_code,

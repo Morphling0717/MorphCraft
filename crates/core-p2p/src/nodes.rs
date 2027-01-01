@@ -3,12 +3,15 @@
 
 use std::collections::HashSet;
 use std::net::IpAddr;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use core_db::Database;
 use core_net::{CandidateUrl, NetClient, UpstreamPool};
 use core_types::{AppError, AppResult, unix_timestamp_ms};
 use futures_util::stream::{self, StreamExt};
+use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::net::TcpStream;
@@ -25,6 +28,16 @@ const TERRACOTTA_NODES_URL: &str = "https://terracotta.glavo.site/nodes";
 const TERRACOTTA_CACHE_TTL_MS: u64 = 6 * 60 * 60 * 1000;
 const NODE_FETCH_TIMEOUT: Duration = Duration::from_secs(4);
 const NODE_PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
+const NODE_RTT_CACHE_TTL: Duration = Duration::from_secs(60);
+
+type ProbedNodesSnapshot = (Instant, Vec<String>, Vec<P2pNodeEndpointDto>);
+
+static TERRACOTTA_BG_REFRESHING: AtomicBool = AtomicBool::new(false);
+static PROBED_NODES_CACHE: OnceLock<RwLock<Option<ProbedNodesSnapshot>>> = OnceLock::new();
+
+fn probed_nodes_cache() -> &'static RwLock<Option<ProbedNodesSnapshot>> {
+    PROBED_NODES_CACHE.get_or_init(|| RwLock::new(None))
+}
 
 /// Built-in Terracotta fallback nodes (ensuring HMCL Terracotta cross-launcher discovery even
 /// when `terracotta.glavo.site/nodes` is temporarily unreachable).
@@ -216,6 +229,7 @@ pub async fn save_p2p_settings(
     db.set_setting(P2P_CUSTOM_NODES_KEY, &validated).await?;
     db.set_setting(P2P_CUSTOM_EASYTIER_PATH_KEY, &clean_path)
         .await?;
+    *probed_nodes_cache().write() = None;
 
     Ok(P2pSettingsDto {
         custom_nodes: validated,
@@ -223,23 +237,7 @@ pub async fn save_p2p_settings(
     })
 }
 
-async fn load_terracotta_nodes(db: &Database, net: &NetClient) -> Vec<String> {
-    let now = unix_timestamp_ms();
-    if let Ok(Some(cached)) = db
-        .get_setting::<CachedTerracottaNodes>(P2P_TERRACOTTA_CACHE_KEY)
-        .await
-        && now.saturating_sub(cached.fetched_at_ms) < TERRACOTTA_CACHE_TTL_MS
-    {
-        let filtered: Vec<String> = cached
-            .urls
-            .into_iter()
-            .filter(|u| is_safe_remote_community_node_url(u))
-            .collect();
-        if !filtered.is_empty() {
-            return filtered;
-        }
-    }
-
+async fn refresh_terracotta_nodes_remote(db: &Database, net: &NetClient) -> Option<Vec<String>> {
     let candidates = vec![CandidateUrl {
         url: TERRACOTTA_NODES_URL.to_string(),
         pool: UpstreamPool::Official,
@@ -267,23 +265,63 @@ async fn load_terracotta_nodes(db: &Database, net: &NetClient) -> Vec<String> {
                     .set_setting(
                         P2P_TERRACOTTA_CACHE_KEY,
                         &CachedTerracottaNodes {
-                            fetched_at_ms: now,
+                            fetched_at_ms: unix_timestamp_ms(),
                             urls: urls.clone(),
                         },
                     )
                     .await;
-                return urls;
+                return Some(urls);
             }
         }
         Err(err) => {
             debug!(error = %err, "Failed to refresh terracotta.glavo.site/nodes; using fallback");
         }
     }
+    None
+}
 
-    FALLBACK_TERRACOTTA_NODES
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect()
+/// Zero-blocking SWR node list loader (`< 1 ms` on Create/Join Room):
+/// returns persisted or built-in Terracotta nodes immediately and refreshes stale (`> 6h`)
+/// remote node lists silently in the background.
+async fn load_terracotta_nodes_swr(db: &Database, net: &NetClient) -> Vec<String> {
+    let now = unix_timestamp_ms();
+    let mut needs_bg_refresh = true;
+    let mut immediate_urls: Option<Vec<String>> = None;
+
+    if let Ok(Some(cached)) = db
+        .get_setting::<CachedTerracottaNodes>(P2P_TERRACOTTA_CACHE_KEY)
+        .await
+    {
+        let filtered: Vec<String> = cached
+            .urls
+            .into_iter()
+            .filter(|u| is_safe_remote_community_node_url(u))
+            .collect();
+        if !filtered.is_empty() {
+            needs_bg_refresh = now.saturating_sub(cached.fetched_at_ms) >= TERRACOTTA_CACHE_TTL_MS;
+            immediate_urls = Some(filtered);
+        }
+    }
+
+    if needs_bg_refresh
+        && TERRACOTTA_BG_REFRESHING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    {
+        let db_bg = db.clone();
+        let net_bg = net.clone();
+        tokio::spawn(async move {
+            let _ = refresh_terracotta_nodes_remote(&db_bg, &net_bg).await;
+            TERRACOTTA_BG_REFRESHING.store(false, Ordering::Release);
+        });
+    }
+
+    immediate_urls.unwrap_or_else(|| {
+        FALLBACK_TERRACOTTA_NODES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect()
+    })
 }
 
 /// Collects the deduplicated ordered list of all bootstrap peers (Custom -> Terracotta -> EasyTier China).
@@ -296,7 +334,7 @@ pub async fn collect_bootstrap_nodes(
         custom_nodes: Vec::new(),
         custom_easytier_path: None,
     });
-    let terracotta = load_terracotta_nodes(db, net).await;
+    let terracotta = load_terracotta_nodes_swr(db, net).await;
 
     let mut nodes = Vec::new();
     let mut seen = HashSet::new();
@@ -311,8 +349,8 @@ pub async fn collect_bootstrap_nodes(
         }
     };
 
-    for u in settings.custom_nodes {
-        push_unique(u, P2pNodeSource::Custom);
+    for u in &settings.custom_nodes {
+        push_unique(u.clone(), P2pNodeSource::Custom);
     }
     for u in terracotta {
         push_unique(u, P2pNodeSource::Terracotta);
@@ -323,6 +361,13 @@ pub async fn collect_bootstrap_nodes(
 
     if !probe_rtt {
         return nodes;
+    }
+
+    if let Some((ts, cached_custom, cached_probed)) = probed_nodes_cache().read().as_ref()
+        && ts.elapsed() < NODE_RTT_CACHE_TTL
+        && cached_custom == &settings.custom_nodes
+    {
+        return cached_probed.clone();
     }
 
     let mut probed: Vec<P2pNodeEndpointDto> = stream::iter(nodes)
@@ -343,6 +388,7 @@ pub async fn collect_bootstrap_nodes(
             n.rtt_ms.unwrap_or(u32::MAX),
         )
     });
+    *probed_nodes_cache().write() = Some((Instant::now(), settings.custom_nodes, probed.clone()));
     probed
 }
 

@@ -12,11 +12,9 @@ import {
   Vector3,
 } from "three";
 
-import type { CampStationId } from "../stores/campStore";
-import {
-  buildCampSkyAtmosphere,
-  createPixelChestTexture,
-} from "./campAtmosphere";
+import type { CampDimension, CampStationId } from "../stores/campStore";
+import { buildCampSkyAtmosphere } from "./campAtmosphere";
+import { buildCampStations } from "./campStations";
 import type { CampTextureAtlas } from "./campTextures";
 
 export type PedestalArchetype =
@@ -46,12 +44,14 @@ export interface BuiltCampWorld {
   getPedestalTopWorldPos: () => Vector3;
   setPedestalPosition: (x: number, y: number, z: number) => void;
   setPedestalArchetype: (archetype: PedestalArchetype) => void;
+  setDimension: (dimension: CampDimension) => void;
   updateTick: (
     timeSec: number,
     dt: number,
     opts: {
       hoveredStation: CampStationId | null;
       chestOpen: boolean;
+      enchantingOpen?: boolean;
       p2pActive: boolean;
       redstoneActive: boolean;
       daylight: boolean;
@@ -99,15 +99,6 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
     atlas.getMaterial("crafting_table_side"),
   ];
 
-  const cartographyMaterials = [
-    atlas.getMaterial("cartography_table_side1"),
-    atlas.getMaterial("cartography_table_side1"),
-    atlas.getMaterial("cartography_table_top"),
-    atlas.getMaterial("oak_planks"),
-    atlas.getMaterial("cartography_table_side1"),
-    atlas.getMaterial("cartography_table_side1"),
-  ];
-
   const logMaterials = [
     atlas.getMaterial("oak_log"),
     atlas.getMaterial("oak_log"),
@@ -116,6 +107,16 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
     atlas.getMaterial("oak_log"),
     atlas.getMaterial("oak_log"),
   ];
+
+  const netherrackTexId = atlas.textures.has("netherrack")
+    ? "netherrack"
+    : "basalt_side";
+
+  const swappableTerrain: Array<{
+    mesh: Mesh;
+    overworldMat: MeshLambertMaterial | MeshLambertMaterial[];
+    netherMat: MeshLambertMaterial | MeshLambertMaterial[];
+  }> = [];
 
   const placeBlock = (
     parent: Group,
@@ -137,6 +138,17 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
     return m;
   };
 
+  const registerDimensionSwap = (
+    mesh: Mesh,
+    netherId: string,
+  ) => {
+    swappableTerrain.push({
+      mesh,
+      overworldMat: mesh.material as MeshLambertMaterial | MeshLambertMaterial[],
+      netherMat: atlas.getMaterial(netherId),
+    });
+  };
+
   // 1. Terraced Floating Skyblock Courtyard (`x: -6..+1`, `z: -3..+2`, top face at `y = 0`)
   for (let gx = -6; gx <= 1; gx++) {
     for (let gz = -3; gz <= 2; gz++) {
@@ -149,27 +161,36 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
         (gx === -2 && gz === -1);
       const isMoss = !isPath && ((gx * 7 + gz * 13) & 3) === 0;
 
-      placeBlock(
+      const topBlock = placeBlock(
         islandGroup,
         gx,
         -0.5,
         gz,
         isPath ? "stone_bricks" : isMoss ? "moss_block" : grassMaterials,
       );
+      registerDimensionSwap(
+        topBlock,
+        isPath ? "basalt_side" : isMoss ? "crying_obsidian" : netherrackTexId,
+      );
 
       // Stepped rocky underbelly (`y = -1.5` and `-2.5`)
       const distCenter = Math.hypot(gx + 2.5, gz + 0.5);
       if (distCenter < 3.6) {
-        placeBlock(
+        const midBlock = placeBlock(
           islandGroup,
           gx,
           -1.5,
           gz,
           distCenter < 2.2 ? "deepslate_tiles" : "cobblestone",
         );
+        registerDimensionSwap(
+          midBlock,
+          distCenter < 2.2 ? "obsidian" : "basalt_side",
+        );
       }
       if (distCenter < 2.0) {
-        placeBlock(islandGroup, gx, -2.5, gz, "deepslate_bricks");
+        const deepBlock = placeBlock(islandGroup, gx, -2.5, gz, "deepslate_bricks");
+        registerDimensionSwap(deepBlock, "obsidian");
       }
     }
   }
@@ -177,12 +198,16 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
   // Elevated northern stone dais (`z = -3..-2`) for Enchanting Pavilion & Nether Portal
   for (let gx = -5; gx <= 0; gx++) {
     for (let gz = -3; gz <= -2; gz++) {
-      placeBlock(
+      const daisBlock = placeBlock(
         islandGroup,
         gx,
         0.5,
         gz,
         gx <= -3 ? "calcite" : "deepslate_bricks",
+      );
+      registerDimensionSwap(
+        daisBlock,
+        gx <= -3 ? "basalt_side" : "obsidian",
       );
     }
   }
@@ -210,211 +235,16 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
   campfireLight.position.set(0, 0.9, 0.2);
   campfireGroup.add(logA, logB, flameMesh, campfireLight);
 
-  // --- STATION 1: CRAFTING TABLE ("工作台 · 新建/导入") at (-4.9, 0, 1.1) ---
-  const craftingGroup = new Group();
-  craftingGroup.position.set(-4.9, 0, 1.1);
-  islandGroup.add(craftingGroup);
-  placeBlock(craftingGroup, 0, 0.5, 0, craftingMaterials, "crafting");
-  placeBlock(craftingGroup, -1.0, 0.5, -0.3, logMaterials, "crafting");
-  // Mini iron anvil beside workbench (flush base + top, zero air gap)
-  const anvilBaseGeo = new BoxGeometry(0.58, 0.3, 0.42);
-  const anvilTopGeo = new BoxGeometry(0.74, 0.32, 0.5);
-  ownedGeometries.push(anvilBaseGeo, anvilTopGeo);
-  const anvilMat = atlas.getMaterial("iron_block");
-  const anvilBase = new Mesh(anvilBaseGeo, anvilMat);
-  anvilBase.position.set(0.95, 0.15, 0.1);
-  anvilBase.userData.stationId = "crafting";
-  const anvilTop = new Mesh(anvilTopGeo, anvilMat);
-  anvilTop.position.set(0.95, 0.46, 0.1);
-  anvilTop.userData.stationId = "crafting";
-  pickableMeshes.push(anvilBase, anvilTop);
-  craftingGroup.add(anvilBase, anvilTop);
-
-  // --- STATION 2: HINGED DOUBLE CHEST ("储物箱 · Mod/存档") at (-1.5, 0, 1.55) ---
-  const chestGroup = new Group();
-  chestGroup.position.set(-1.5, 0, 1.55);
-  islandGroup.add(chestGroup);
-
-  const chestBodyGeo = new BoxGeometry(1.68, 0.58, 0.88);
-  const chestLidGeo = new BoxGeometry(1.68, 0.32, 0.88);
-  const chestLatchGeo = new BoxGeometry(0.18, 0.24, 0.08);
-  ownedGeometries.push(chestBodyGeo, chestLidGeo, chestLatchGeo);
-
-  const chestBodyTex = createPixelChestTexture(false);
-  const chestLidTex = createPixelChestTexture(true);
-  const chestWoodMat = new MeshLambertMaterial({ map: chestBodyTex });
-  const chestLidMat = new MeshLambertMaterial({ map: chestLidTex });
-  const chestLatchMat = new MeshLambertMaterial({ color: 0xe5e7eb });
-  ownedMaterials.push(chestWoodMat, chestLidMat, chestLatchMat);
-
-  const chestBody = new Mesh(chestBodyGeo, chestWoodMat);
-  chestBody.position.set(0, 0.29, 0);
-  chestBody.userData.stationId = "chest";
-
-  const chestLidPivot = new Group();
-  chestLidPivot.position.set(0, 0.58, -0.44);
-  const chestLid = new Mesh(chestLidGeo, chestLidMat);
-  chestLid.position.set(0, 0.16, 0.44);
-  chestLid.userData.stationId = "chest";
-  const chestLatch = new Mesh(chestLatchGeo, chestLatchMat);
-  chestLatch.position.set(0, 0.04, 0.9);
-  chestLatch.userData.stationId = "chest";
-  chestLidPivot.add(chestLid, chestLatch);
-
-  const chestGlowLight = new PointLight(0xfbbf24, 0, 4.5);
-  chestGlowLight.position.set(0, 0.65, 0.1);
-  pickableMeshes.push(chestBody, chestLid, chestLatch);
-  chestGroup.add(chestBody, chestLidPivot, chestGlowLight);
-
-  // Invisible generous hit proxy around chest for effortless clicking
-  const chestHitGeo = new BoxGeometry(1.85, 1.25, 1.1);
-  ownedGeometries.push(chestHitGeo);
-  const hitProxyMat = new MeshBasicMaterial({ visible: false });
-  ownedMaterials.push(hitProxyMat);
-  const chestHit = new Mesh(chestHitGeo, hitProxyMat);
-  chestHit.position.set(0, 0.6, 0);
-  chestHit.userData.stationId = "chest";
-  pickableMeshes.push(chestHit);
-  chestGroup.add(chestHit);
-
-  // --- STATION 3: ENCHANTING PAVILION ("附魔书亭 · 下载") at (-4.4, 1.0, -2.3) ---
-  const enchantingGroup = new Group();
-  enchantingGroup.position.set(-4.4, 1.0, -2.3);
-  islandGroup.add(enchantingGroup);
-
-  placeBlock(enchantingGroup, -0.8, 0.5, -0.4, "chiseled_bookshelf_occupied", "enchanting");
-  placeBlock(enchantingGroup, -0.8, 1.5, -0.4, "chiseled_bookshelf_occupied", "enchanting");
-  placeBlock(enchantingGroup, 0.2, 0.5, -0.4, "chiseled_bookshelf_occupied", "enchanting");
-  placeBlock(enchantingGroup, -0.8, 0.5, 0.6, "amethyst_block", "enchanting");
-
-  const altarGeo = new BoxGeometry(0.92, 0.75, 0.92);
-  ownedGeometries.push(altarGeo);
-  const altarMesh = new Mesh(altarGeo, cartographyMaterials);
-  altarMesh.position.set(0.2, 0.375, 0.6);
-  altarMesh.userData.stationId = "enchanting";
-  pickableMeshes.push(altarMesh);
-  enchantingGroup.add(altarMesh);
-
-  // Levitating 3D Pixel Book above the altar
-  const floatingBookGroup = new Group();
-  floatingBookGroup.position.set(0.2, 1.15, 0.6);
-  const bookCoverGeo = new BoxGeometry(0.28, 0.05, 0.38);
-  ownedGeometries.push(bookCoverGeo);
-  const bookCoverMat = new MeshLambertMaterial({ color: 0x7c2d12 });
-  const bookPageMat = new MeshLambertMaterial({ color: 0xfef3c7 });
-  ownedMaterials.push(bookCoverMat, bookPageMat);
-  const leftLeaf = new Group();
-  const leftPage = new Mesh(bookCoverGeo, bookPageMat);
-  leftPage.position.set(-0.14, 0.02, 0);
-  leftLeaf.add(leftPage);
-  const rightLeaf = new Group();
-  const rightPage = new Mesh(bookCoverGeo, bookPageMat);
-  rightPage.position.set(0.14, 0.02, 0);
-  rightLeaf.add(rightPage);
-  floatingBookGroup.add(leftLeaf, rightLeaf);
-  enchantingGroup.add(floatingBookGroup);
-
-  // --- STATION 4: NETHER PORTAL RUIN ("下界传送门 · 联机") at (-1.1, 1.0, -2.5) ---
-  const portalGroup = new Group();
-  portalGroup.position.set(-1.1, 1.0, -2.5);
-  islandGroup.add(portalGroup);
-
-  // 4-wide x 5-tall obsidian & crying_obsidian frame
-  for (let px = -1.5; px <= 1.5; px += 1) {
-    placeBlock(
-      portalGroup,
-      px,
-      0.5,
-      0,
-      px === -0.5 ? "crying_obsidian" : "obsidian",
-      "portal",
-    );
-    placeBlock(
-      portalGroup,
-      px,
-      4.5,
-      0,
-      px === 0.5 ? "crying_obsidian" : "obsidian",
-      "portal",
-    );
-  }
-  for (let py = 1.5; py <= 3.5; py += 1) {
-    placeBlock(
-      portalGroup,
-      -1.5,
-      py,
-      0,
-      py === 2.5 ? "crying_obsidian" : "obsidian",
-      "portal",
-    );
-    placeBlock(
-      portalGroup,
-      1.5,
-      py,
-      0,
-      py === 1.5 ? "crying_obsidian" : "obsidian",
-      "portal",
-    );
-  }
-
-  // Animated translucent purple portal panes inside the frame
-  const portalPaneGeo = new BoxGeometry(1, 1, 0.24);
-  ownedGeometries.push(portalPaneGeo);
-  const portalMat = atlas.getMaterial("nether_portal", {
-    transparent: true,
-    opacity: 0.84,
-    emissiveHex: 0x9333ea,
+  const stations = buildCampStations({
+    atlas,
+    islandGroup,
+    logMaterials,
+    craftingMaterials,
+    placeBlock,
+    pickableMeshes,
+    ownedGeometries,
+    ownedMaterials,
   });
-  for (const px of [-0.5, 0.5]) {
-    for (const py of [1.5, 2.5, 3.5]) {
-      const pane = new Mesh(portalPaneGeo, portalMat);
-      pane.position.set(px, py, 0);
-      pane.userData.stationId = "portal";
-      pickableMeshes.push(pane);
-      portalGroup.add(pane);
-    }
-  }
-  const portalLight = new PointLight(0xa855f7, 1.35, 9, 1.5);
-  portalLight.position.set(0, 2.5, 0.9);
-  portalGroup.add(portalLight);
-
-  // --- STATION 5: REDSTONE LECTERN ("红石讲台 · 设置") at (0.85, 0, 0.55) ---
-  const redstoneGroup = new Group();
-  redstoneGroup.position.set(0.85, 0, 0.55);
-  islandGroup.add(redstoneGroup);
-
-  placeBlock(redstoneGroup, 0, 0.5, 0, "oxidized_cut_copper", "redstone");
-  placeBlock(redstoneGroup, 0, 1.5, 0, "copper_bulb_lit", "redstone");
-  const redstoneLampLight = new PointLight(0xff8c38, 0.45, 4.2, 1.6);
-  redstoneLampLight.position.set(0, 1.5, 0.85);
-  redstoneGroup.add(redstoneLampLight);
-
-  // Wall-mounted Minecraft Lever flush on the +Z front face (z = 0.50):
-  // Protrudes strictly outward (+Z) at +47° (OFF, up-outward) and flips outward-down to +131° (ON)
-  const leverBaseGeo = new BoxGeometry(0.375, 0.5, 0.1875);
-  const leverStickGeo = new BoxGeometry(0.125, 0.58, 0.125);
-  const leverTipGeo = new BoxGeometry(0.18, 0.18, 0.18);
-  ownedGeometries.push(leverBaseGeo, leverStickGeo, leverTipGeo);
-  const cobbleMat = atlas.getMaterial("cobblestone");
-  const stickMat = new MeshLambertMaterial({ color: 0x78350f });
-  const redstoneTipMat = new MeshBasicMaterial({ color: 0xef4444 });
-  ownedMaterials.push(stickMat, redstoneTipMat);
-
-  const leverBase = new Mesh(leverBaseGeo, cobbleMat);
-  leverBase.position.set(0, 0.5, 0.59375);
-  leverBase.userData.stationId = "redstone";
-  const leverPivot = new Group();
-  leverPivot.position.set(0, 0.5, 0.65);
-  leverPivot.rotation.x = 0.82;
-  const leverStick = new Mesh(leverStickGeo, stickMat);
-  leverStick.position.set(0, 0.27, 0);
-  leverStick.userData.stationId = "redstone";
-  const leverTip = new Mesh(leverTipGeo, redstoneTipMat);
-  leverTip.position.set(0, 0.55, 0);
-  leverTip.userData.stationId = "redstone";
-  leverPivot.add(leverStick, leverTip);
-  pickableMeshes.push(leverBase, leverStick, leverTip);
-  redstoneGroup.add(leverBase, leverPivot);
 
   // Voxel Wireframe Selection Highlight Box (Minecraft block-target outline!)
   const stationBounds: Record<
@@ -486,14 +316,27 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
   pedestalGroup.add(pedestalBlocksGroup);
 
   let currentArchetype: PedestalArchetype | null = null;
+  let currentDimension: CampDimension = "overworld";
   let pedestalBounce = 0;
 
-  const rebuildPedestalBlocks = (archetype: PedestalArchetype) => {
+  const rebuildPedestalBlocks = (
+    archetype: PedestalArchetype,
+    dimension: CampDimension,
+  ) => {
     while (pedestalBlocksGroup.children.length > 0) {
       pedestalBlocksGroup.remove(pedestalBlocksGroup.children[0]!);
     }
 
     const palette = (() => {
+      if (dimension === "nether") {
+        return {
+          top: netherrackTexId,
+          rim: "basalt_side" as const,
+          deep: "crying_obsidian" as const,
+          accent: "lava_still" as const,
+          tip: "obsidian" as const,
+        };
+      }
       switch (archetype) {
         case "fabric":
           return {
@@ -501,6 +344,7 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
             rim: "calcite" as const,
             deep: "deepslate_tiles" as const,
             accent: "chiseled_bookshelf_occupied" as const,
+            tip: "deepslate_tiles" as const,
           };
         case "forge":
           return {
@@ -508,6 +352,7 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
             rim: "iron_block" as const,
             deep: "basalt_side" as const,
             accent: "lava_still" as const,
+            tip: "deepslate_tiles" as const,
           };
         case "neoforge":
           return {
@@ -515,6 +360,7 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
             rim: "tuff_bricks" as const,
             deep: "chiseled_deepslate" as const,
             accent: "copper_bulb_lit" as const,
+            tip: "deepslate_tiles" as const,
           };
         case "optifine":
           return {
@@ -522,6 +368,7 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
             rim: "obsidian" as const,
             deep: "crying_obsidian" as const,
             accent: "emerald_block" as const,
+            tip: "deepslate_tiles" as const,
           };
         default:
           return {
@@ -529,6 +376,7 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
             rim: grassMaterials,
             deep: "stone_bricks" as const,
             accent: "emerald_block" as const,
+            tip: "deepslate_tiles" as const,
           };
       }
     })();
@@ -548,24 +396,32 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
         }
       }
     }
-    placeBlock(pedestalBlocksGroup, 0, -1.5, 0, "deepslate_tiles");
+    placeBlock(pedestalBlocksGroup, 0, -1.5, 0, palette.tip);
   };
 
   const setPedestalArchetype = (archetype: PedestalArchetype) => {
     if (currentArchetype === archetype) return;
     currentArchetype = archetype;
-    rebuildPedestalBlocks(archetype);
+    rebuildPedestalBlocks(archetype, currentDimension);
     pedestalBounce = 1.0;
   };
+
+  const setDimension = (dimension: CampDimension) => {
+    if (currentDimension === dimension) return;
+    currentDimension = dimension;
+    const isNether = dimension === "nether";
+    for (const item of swappableTerrain) {
+      item.mesh.material = isNether ? item.netherMat : item.overworldMat;
+    }
+    flameMat.color.setHex(isNether ? 0xc084fc : 0xff9f2e);
+    campfireLight.color.setHex(isNether ? 0xd946ef : 0xff9b3d);
+    rebuildPedestalBlocks(currentArchetype ?? "vanilla", dimension);
+    pedestalBounce = 0.9;
+  };
+
   setPedestalArchetype("vanilla");
 
-  const stationGroups: Record<CampStationId, Group> = {
-    crafting: craftingGroup,
-    chest: chestGroup,
-    enchanting: enchantingGroup,
-    portal: portalGroup,
-    redstone: redstoneGroup,
-  };
+  const stationGroups: Record<CampStationId, Group> = stations.stationGroups;
 
   const stationLabelWorldPos: Record<CampStationId, Vector3> = {
     crafting: new Vector3(-4.8, 1.45, 1.1),
@@ -588,15 +444,13 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
     pedestalGroup.position.set(x, y, z);
   };
 
-  let chestAngle = 0;
-  let leverAngle = 0.82;
-
   const updateTick = (
     timeSec: number,
     dt: number,
     opts: {
       hoveredStation: CampStationId | null;
       chestOpen: boolean;
+      enchantingOpen?: boolean;
       p2pActive: boolean;
       redstoneActive: boolean;
       daylight: boolean;
@@ -612,37 +466,19 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
       selectionOutline.visible = false;
     }
 
-    // 2. Smooth Hinged Double Chest lid (`0` closed -> `-0.68 rad` open)
-    const targetChest =
-      opts.chestOpen || opts.hoveredStation === "chest" ? -0.68 : 0;
-    chestAngle += (targetChest - chestAngle) * Math.min(1, dt * 11);
-    chestLidPivot.rotation.x = chestAngle;
-    chestGlowLight.intensity = Math.max(0, -chestAngle * 2.2);
+    // 2. Interactive 3D stations (Double Chest lid, Enchanting Table book, Redstone lever, Portal)
+    stations.updateStations(timeSec, dt, {
+      hoveredStation: opts.hoveredStation,
+      chestOpen: opts.chestOpen,
+      enchantingOpen: Boolean(opts.enchantingOpen),
+      p2pActive: opts.p2pActive,
+      redstoneActive: opts.redstoneActive,
+    });
 
-    // 3. Levitating Enchanting Book flap & hover lift
-    const bookFast = opts.hoveredStation === "enchanting" ? 7.5 : 3.2;
-    floatingBookGroup.position.y = 1.16 + Math.sin(timeSec * 2.6) * 0.1;
-    floatingBookGroup.rotation.y = timeSec * 0.85;
-    const flap = 0.28 + Math.sin(timeSec * bookFast) * 0.22;
-    leftLeaf.rotation.z = flap;
-    rightLeaf.rotation.z = -flap;
-
-    // 4. Redstone Lever physical outward flip (+0.82 rad up-outward OFF -> +2.28 rad down-outward ON)
-    const leverPowered = opts.redstoneActive || opts.hoveredStation === "redstone";
-    const targetLever = leverPowered ? 2.28 : 0.82;
-    leverAngle += (targetLever - leverAngle) * Math.min(1, dt * 12);
-    leverPivot.rotation.x = leverAngle;
-    redstoneLampLight.intensity = leverPowered ? 1.65 : 0.45;
-
-    // 5. Campfire flicker & Portal intensity
+    // 3. Campfire flicker
     const flicker = 0.88 + Math.sin(timeSec * 13.0) * 0.1 + Math.cos(timeSec * 7.3) * 0.06;
     flameMesh.scale.set(1, flicker, 1);
     campfireLight.intensity = (opts.daylight ? 0.7 : 1.7) * flicker;
-    portalLight.intensity = opts.p2pActive
-      ? 2.6 + Math.sin(timeSec * 5) * 0.35
-      : opts.hoveredStation === "portal"
-        ? 1.9
-        : 1.25;
 
     // 6. Rising pixel embers & portal sparks
     for (const p of particles) {
@@ -663,13 +499,12 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
     } else {
       pedestalBlocksGroup.scale.set(1, 1, 1);
     }
-    sky.update(timeSec, opts.daylight);
+    sky.update(timeSec, opts.daylight, currentDimension === "nether");
   };
 
   const dispose = () => {
     sky.dispose();
-    chestBodyTex.dispose();
-    chestLidTex.dispose();
+    stations.dispose();
     outlineGeo.dispose();
     for (const g of ownedGeometries) g.dispose();
     for (const m of ownedMaterials) m.dispose();
@@ -686,6 +521,7 @@ export function buildCampWorld(atlas: CampTextureAtlas): BuiltCampWorld {
     getPedestalTopWorldPos,
     setPedestalPosition,
     setPedestalArchetype,
+    setDimension,
     updateTick,
     dispose,
   };

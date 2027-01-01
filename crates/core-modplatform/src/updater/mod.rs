@@ -1,6 +1,7 @@
 mod common;
 mod component_evolution;
 mod deploy;
+mod fresh_overrides;
 mod in_place_update;
 mod override_merge;
 mod preview;

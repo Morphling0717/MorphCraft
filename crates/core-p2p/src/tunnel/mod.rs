@@ -174,6 +174,34 @@ impl EasyTierDaemon {
         role: EasyTierRoleConfig,
         peer_urls: &[String],
     ) -> AppResult<Self> {
+        let mut last_err = None;
+        for attempt in 0..3u8 {
+            let candidate_role = match role {
+                EasyTierRoleConfig::Guest { socks5_port } if attempt > 0 => {
+                    EasyTierRoleConfig::Guest {
+                        socks5_port: allocate_ephemeral_local_port().unwrap_or(socks5_port),
+                    }
+                }
+                ref other => other.clone(),
+            };
+            match Self::spawn_once(paths, binaries, room_code, candidate_role, peer_urls).await {
+                Ok(daemon) => return Ok(daemon),
+                Err(err) => {
+                    last_err = Some(err);
+                }
+            }
+        }
+        Err(last_err
+            .unwrap_or_else(|| AppError::Internal("启动 EasyTier 联机内核失败".to_string())))
+    }
+
+    async fn spawn_once(
+        paths: &ResolvedAppPaths,
+        binaries: &ResolvedEasyTierBinaries,
+        room_code: &ParsedRoomCode,
+        role: EasyTierRoleConfig,
+        peer_urls: &[String],
+    ) -> AppResult<Self> {
         let rpc_port = allocate_ephemeral_local_port()?;
         let socks5_port = match role {
             EasyTierRoleConfig::Guest { socks5_port } => Some(socks5_port),
@@ -186,10 +214,16 @@ impl EasyTierDaemon {
             .join("caches")
             .join("p2p")
             .join(format!("session-{}", Uuid::now_v7().simple()));
-        fs::create_dir_all(&config_dir).map_err(|e| AppError::io("创建联机配置临时目录", e))?;
-
-        let config_path = config_dir.join("easytier.toml");
-        write_private_config_file(&config_path, toml_text.as_bytes())?;
+        let config_dir_for_write = config_dir.clone();
+        let config_path = tokio::task::spawn_blocking(move || -> AppResult<PathBuf> {
+            fs::create_dir_all(&config_dir_for_write)
+                .map_err(|e| AppError::io("创建联机配置临时目录", e))?;
+            let cfg_p = config_dir_for_write.join("easytier.toml");
+            write_private_config_file(&cfg_p, toml_text.as_bytes())?;
+            Ok(cfg_p)
+        })
+        .await
+        .map_err(|e| AppError::Internal(format!("写入联机配置线程异常: {e}")))??;
 
         let mut cmd = Command::new(&binaries.core_path);
         cmd.arg("--config-file")
@@ -214,7 +248,13 @@ impl EasyTierDaemon {
 
         let pid = child.id();
         if let Some(p) = pid {
-            record_active_daemon_pid(paths, p);
+            let paths_for_rec = paths.clone();
+            tokio::spawn(async move {
+                let _ = tokio::task::spawn_blocking(move || {
+                    record_active_daemon_pid(&paths_for_rec, p);
+                })
+                .await;
+            });
             info!(
                 pid = p,
                 rpc_port, "Spawned EasyTier (no-tun) sidecar daemon"
@@ -251,10 +291,15 @@ impl EasyTierDaemon {
             });
         }
 
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
         if let Ok(Some(exit_status)) = child.try_wait() {
-            clear_active_daemon_record_if_pid(paths, pid);
-            let _ = fs::remove_dir_all(&config_dir);
+            let paths_clean = paths.clone();
+            let cfg_clean = config_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                clear_active_daemon_record_if_pid(&paths_clean, pid);
+                let _ = fs::remove_dir_all(&cfg_clean);
+            })
+            .await;
             let detail = stderr_tail.lock().trim().to_string();
             return Err(AppError::Internal(format!(
                 "EasyTier 联机内核启动后异常退出（{exit_status}）{}",

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use core_db::Database;
 use core_types::{AppError, AppResult, ResolvedAppPaths};
 use dashmap::DashMap;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::models::BlockedDownloadSessionDto;
 
 use super::session_mutator::{BlockedSessionInner, TrackedBlockedEntry};
-use super::{BlockedCaptureCallback, BlockedFileSpec};
+use super::{BlockedCaptureCallback, BlockedFileSpec, BlockedSessionChangeHook};
 
 pub(super) const COMPLETED_SESSION_RETENTION: Duration = Duration::from_secs(10 * 60);
 
@@ -22,11 +22,16 @@ pub(super) const COMPLETED_SESSION_RETENTION: Duration = Duration::from_secs(10 
 #[derive(Clone, Default)]
 pub struct BlockedDownloadRegistry {
     sessions: Arc<DashMap<String, Arc<BlockedSessionInner>>>,
+    on_change: Arc<RwLock<Option<BlockedSessionChangeHook>>>,
 }
 
 impl BlockedDownloadRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_on_change_hook(&self, hook: BlockedSessionChangeHook) {
+        *self.on_change.write() = Some(hook);
     }
 
     fn prune_stale_sessions(&self) {
@@ -98,10 +103,12 @@ impl BlockedDownloadRegistry {
             db,
             paths,
             on_capture,
+            on_change: self.on_change.clone(),
         });
 
         let dto = inner.snapshot_dto();
         self.sessions.insert(session_id, inner.clone());
+        inner.emit_change_with_dto(&dto);
         let weak_sessions = Arc::downgrade(&self.sessions);
 
         tokio::spawn(async move {
@@ -157,6 +164,7 @@ impl BlockedDownloadRegistry {
         *inner.finished_at.lock() = Some(Instant::now());
         inner.notify.notify_waiters();
         let dto = inner.snapshot_dto();
+        inner.emit_change_with_dto(&dto);
         self.sessions.remove(session_id);
         Some(dto)
     }

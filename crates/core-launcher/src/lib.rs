@@ -62,7 +62,10 @@ pub use log_stream::{
     GameLogBatch, GameLogLine, LogLevel, LogStreamKind, MAX_LOG_LINE_BYTES, classify_log_level,
     decode_resilient_line, redact_sensitive_text,
 };
-pub use natives::{cleanup_stale_natives_dirs, extract_natives_isolated};
+pub use natives::{
+    FORCE_ASCII_NATIVES_MARKER, cleanup_stale_natives_dirs, extract_natives_isolated,
+    prepare_natives_cached,
+};
 pub use options_lang::{desired_lang_code, ensure_default_chinese_options};
 pub use process_tracker::{GameProcessManager, RunningInstanceInfo, resolve_game_dir};
 pub use shortcuts::{

@@ -83,8 +83,11 @@ jobs:
           mkdir -p dist && echo "<!doctype html>" > dist/index.html
           cargo test --workspace
 
-      - name: Run Clippy on Linux (Unix paths)
+      - name: Run Clippy on Linux (Unix paths, default features)
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Clippy on Linux (Unix paths, custom-protocol feature)
+        run: cargo clippy --workspace --all-targets --features morphcraft-tauri/custom-protocol -- -D warnings
 
   cross-platform-build:
     name: Build (${{ matrix.label }})
@@ -146,9 +149,6 @@ jobs:
           arch: x64_arm64
 
       - name: Build Tauri binary
-        env:
-          MORPHCRAFT_MS_CLIENT_ID: ${{ secrets.MORPHCRAFT_MS_CLIENT_ID }}
-          MORPHCRAFT_CURSEFORGE_API_KEY: ${{ secrets.MORPHCRAFT_CURSEFORGE_API_KEY }}
         run: |
           if [ "${{ matrix.target }}" = "universal-apple-darwin" ]; then
             MACOSX_DEPLOYMENT_TARGET="10.15" cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --target x86_64-apple-darwin

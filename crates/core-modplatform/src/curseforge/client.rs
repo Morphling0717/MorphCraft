@@ -27,6 +27,7 @@ pub struct CurseForgeClient<'a> {
     net: &'a NetClient,
     api_key: Option<String>,
     api_base_override: Option<String>,
+    dual_bases_override: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +69,7 @@ impl<'a> CurseForgeClient<'a> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
             api_base_override: None,
+            dual_bases_override: None,
         }
     }
 
@@ -82,10 +84,59 @@ impl<'a> CurseForgeClient<'a> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
             api_base_override: Some(base_url.into().trim_end_matches('/').to_string()),
+            dual_bases_override: None,
+        }
+    }
+
+    pub(crate) fn cache_scope(&self) -> String {
+        if let Some((mcim, off)) = &self.dual_bases_override {
+            format!("dual:{mcim}|{off}")
+        } else if let Some(base) = &self.api_base_override {
+            format!("base:{base}")
+        } else {
+            format!(
+                "prod:{:?}:k{}",
+                self.net.mirror_preference(),
+                u8::from(self.api_key.is_some())
+            )
+        }
+    }
+
+    /// Creates a client routing `[MCIM, Official]` to explicit base URLs (preserving `official_only`
+    /// `x-api-key` secret isolation on `UpstreamPool::Official` during deterministic chaos tests).
+    pub fn with_dual_bases(
+        net: &'a NetClient,
+        mcim_base: impl Into<String>,
+        official_base: impl Into<String>,
+        api_key: Option<String>,
+    ) -> Self {
+        Self {
+            net,
+            api_key: api_key
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            api_base_override: None,
+            dual_bases_override: Some((
+                mcim_base.into().trim_end_matches('/').to_string(),
+                official_base.into().trim_end_matches('/').to_string(),
+            )),
         }
     }
 
     fn build_candidates(&self, path_and_query: &str) -> Vec<CandidateUrl> {
+        if let Some((mcim, official)) = &self.dual_bases_override {
+            let mut out = vec![CandidateUrl {
+                url: format!("{mcim}{path_and_query}"),
+                pool: UpstreamPool::Mcim,
+            }];
+            if self.api_key.is_some() {
+                out.push(CandidateUrl {
+                    url: format!("{official}{path_and_query}"),
+                    pool: UpstreamPool::Official,
+                });
+            }
+            return out;
+        }
         if let Some(base) = &self.api_base_override {
             return vec![CandidateUrl {
                 url: format!("{base}{path_and_query}"),

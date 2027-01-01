@@ -34,7 +34,7 @@ impl Database {
              FROM yggdrasil_servers
              ORDER BY updated_at DESC",
         )
-        .fetch_all(self.pool())
+        .fetch_all(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -59,7 +59,7 @@ impl Database {
              FROM yggdrasil_servers WHERE api_root = ?",
         )
         .bind(api_root)
-        .fetch_optional(self.pool())
+        .fetch_optional(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -135,7 +135,7 @@ impl Database {
              FROM accounts
              ORDER BY is_default DESC, created_at DESC",
         )
-        .fetch_all(self.pool())
+        .fetch_all(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -149,7 +149,7 @@ impl Database {
              FROM accounts WHERE id = ?",
         )
         .bind(id)
-        .fetch_optional(self.pool())
+        .fetch_optional(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -176,7 +176,7 @@ impl Database {
             .bind(account_type)
             .bind(uuid)
             .bind(api_root)
-            .fetch_optional(self.pool())
+            .fetch_optional(self.read_pool())
             .await
             .map_err(|e| AppError::Database(e.to_string()))?
         } else {
@@ -190,7 +190,7 @@ impl Database {
             )
             .bind(account_type)
             .bind(uuid)
-            .fetch_optional(self.pool())
+            .fetch_optional(self.read_pool())
             .await
             .map_err(|e| AppError::Database(e.to_string()))?
         };
@@ -205,7 +205,7 @@ impl Database {
              ORDER BY is_default DESC, created_at DESC
              LIMIT 1",
         )
-        .fetch_optional(self.pool())
+        .fetch_optional(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 

@@ -51,7 +51,7 @@ pub(super) fn has_all_required_entries(entries: &BTreeMap<String, Vec<u8>>) -> b
             .is_some_and(|b| b.starts_with(PNG_MAGIC))
 }
 
-fn crc32_ieee(bytes: &[u8]) -> u32 {
+pub(crate) fn crc32_ieee(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in bytes {
         crc ^= u32::from(b);

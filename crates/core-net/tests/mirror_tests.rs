@@ -1,10 +1,11 @@
 use std::net::IpAddr;
 
 use core_net::{
-    MirrorPreference, TENCENT_MAVEN_MIRROR, UpstreamPool, bmclapi_optifine_mc_version,
+    MirrorPreference, NetClient, TENCENT_MAVEN_MIRROR, UpstreamPool, bmclapi_optifine_mc_version,
     build_candidate_urls, is_dns_resolved_ip_safe, is_lan_permitted_dns_ip_safe,
     is_safe_redirect_hop,
 };
+use core_types::NetworkProxyConfig;
 use url::Url;
 
 #[test]
@@ -111,6 +112,30 @@ fn recognizes_pre_rewritten_bmclapi_urls_and_recovers_official_fallback() {
         off_only[0].url,
         "https://piston-meta.mojang.com/v1/packages/abc123/1.21.4.json"
     );
+
+    let off_first = build_candidate_urls(
+        "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+        MirrorPreference::OfficialFirst,
+    );
+    assert_eq!(off_first.len(), 2);
+    assert_eq!(off_first[0].pool, UpstreamPool::Official);
+    assert_eq!(off_first[1].pool, UpstreamPool::Bmclapi);
+
+    let net = NetClient::new(
+        &NetworkProxyConfig::default(),
+        MirrorPreference::SmartDomestic,
+        8,
+    )
+    .expect("net");
+    let net_clone = net.clone();
+    assert_eq!(net.mirror_preference(), MirrorPreference::SmartDomestic);
+    net.set_mirror_preference(MirrorPreference::OfficialFirst);
+    assert_eq!(
+        net_clone.mirror_preference(),
+        MirrorPreference::OfficialFirst
+    );
+    net_clone.set_mirror_preference(MirrorPreference::OfficialOnly);
+    assert_eq!(net.mirror_preference(), MirrorPreference::OfficialOnly);
 }
 
 #[test]

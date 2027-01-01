@@ -10,7 +10,7 @@ use core_storage::{ingest_file_into_cas_with_provenance, parse_archive_metadata}
 use core_types::{AppError, ResolvedAppPaths, SafeJsUint};
 use dashmap::DashMap;
 use md5::{Digest as _, Md5};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use sha1::Sha1;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -19,7 +19,10 @@ use tracing::{debug, info, warn};
 use crate::models::{BlockedDownloadSessionDto, BlockedModItemDto};
 
 use super::session_registry::COMPLETED_SESSION_RETENTION;
-use super::{BlockedCaptureCallback, BlockedFileSpec, is_browser_temp_download, valid_hex_hash};
+use super::{
+    BlockedCaptureCallback, BlockedFileSpec, BlockedSessionChangeHook, is_browser_temp_download,
+    valid_hex_hash,
+};
 
 const MAX_WATCH_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_CALLBACK_CONSECUTIVE_ERRORS: u8 = 3;
@@ -53,6 +56,7 @@ pub(super) struct BlockedSessionInner {
     pub(super) db: Database,
     pub(super) paths: ResolvedAppPaths,
     pub(super) on_capture: Option<BlockedCaptureCallback>,
+    pub(super) on_change: Arc<RwLock<Option<BlockedSessionChangeHook>>>,
 }
 
 struct InFlightGuard<'a> {
@@ -126,6 +130,18 @@ impl BlockedSessionInner {
         !entries.is_empty() && entries.iter().all(|e| e.captured_blob.is_some())
     }
 
+    pub(super) fn emit_change(&self) {
+        if let Some(hook) = self.on_change.read().clone() {
+            hook(self.snapshot_dto());
+        }
+    }
+
+    pub(super) fn emit_change_with_dto(&self, dto: &BlockedDownloadSessionDto) {
+        if let Some(hook) = self.on_change.read().clone() {
+            hook(dto.clone());
+        }
+    }
+
     async fn target_instance_still_exists(&self) -> bool {
         let Some(inst_id) = self.instance_id.as_deref() else {
             return true;
@@ -179,6 +195,7 @@ impl BlockedSessionInner {
         }
         *self.finished_at.lock() = Some(Instant::now());
         self.notify.notify_waiters();
+        self.emit_change();
 
         tokio::time::sleep(COMPLETED_SESSION_RETENTION).await;
         if let Some(map) = registry_sessions.upgrade() {
@@ -345,9 +362,15 @@ impl BlockedSessionInner {
                     return false;
                 }
 
-                let parsed = parse_archive_metadata(path, &spec.file_name)
-                    .map(|(_, meta)| meta)
-                    .unwrap_or_default();
+                let path_for_parse = path.to_path_buf();
+                let fname_for_parse = spec.file_name.clone();
+                let parsed = tokio::task::spawn_blocking(move || {
+                    parse_archive_metadata(&path_for_parse, &fname_for_parse)
+                        .map(|(_, meta)| meta)
+                        .unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default();
                 match ingest_file_into_cas_with_provenance(
                     &self.db,
                     &self.paths,
@@ -385,6 +408,7 @@ impl BlockedSessionInner {
                                 }
                             }
                             self.schedule_stability_retry(path, stable_size, file_sig);
+                            self.emit_change();
                             return false;
                         }
 
@@ -402,6 +426,7 @@ impl BlockedSessionInner {
                             .insert(path.to_path_buf(), file_sig);
                         self.retry_states.lock().remove(path);
                         self.notify.notify_waiters();
+                        self.emit_change();
                         true
                     }
                     Err(err) => {

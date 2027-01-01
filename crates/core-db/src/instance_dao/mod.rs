@@ -56,7 +56,7 @@ impl Database {
              FROM instances
              ORDER BY COALESCE(last_played_at, created_at) DESC",
         )
-        .fetch_all(self.pool())
+        .fetch_all(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -75,7 +75,7 @@ impl Database {
              FROM instances WHERE id = ?",
         )
         .bind(id)
-        .fetch_optional(self.pool())
+        .fetch_optional(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -100,7 +100,7 @@ impl Database {
              FROM instances WHERE LOWER(name) = LOWER(?) LIMIT 1",
         )
         .bind(id_or_name)
-        .fetch_optional(self.pool())
+        .fetch_optional(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -233,7 +233,7 @@ impl Database {
              ORDER BY COALESCE(last_played_at, created_at) DESC",
         )
         .bind(fingerprint)
-        .fetch_all(self.pool())
+        .fetch_all(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -316,6 +316,59 @@ impl Database {
                  post_exit_hook = ?, post_exit_policy = ?
              WHERE id = ?",
         )
+        .bind(bound_account_id)
+        .bind(ime_guard_policy)
+        .bind(jvm_gc_preset)
+        .bind(pre_load_hook)
+        .bind(pre_launch_hook)
+        .bind(wrapper_command)
+        .bind(post_exit_hook)
+        .bind(post_exit_policy)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Atomically persists both standard runtime settings and geek/hook settings inside ONE
+    /// `BEGIN IMMEDIATE` transaction so saving Instance Options can never partially commit.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_instance_all_settings(
+        &self,
+        id: &str,
+        java_override_path: Option<&str>,
+        jvm_memory_mode: &str,
+        jvm_max_mb: Option<i64>,
+        extra_jvm_args: Option<&str>,
+        gpu_preference: &str,
+        bound_account_id: Option<&str>,
+        ime_guard_policy: &str,
+        jvm_gc_preset: &str,
+        pre_load_hook: Option<&str>,
+        pre_launch_hook: Option<&str>,
+        wrapper_command: Option<&str>,
+        post_exit_hook: Option<&str>,
+        post_exit_policy: &str,
+    ) -> AppResult<()> {
+        let mut tx = self.begin_immediate().await?;
+        sqlx::query(
+            "UPDATE instances
+             SET java_override_path = ?, jvm_memory_mode = ?, jvm_max_mb = ?,
+                 extra_jvm_args = ?, gpu_preference = ?,
+                 bound_account_id = ?, ime_guard_policy = ?, jvm_gc_preset = ?,
+                 pre_load_hook = ?, pre_launch_hook = ?, wrapper_command = ?,
+                 post_exit_hook = ?, post_exit_policy = ?
+             WHERE id = ?",
+        )
+        .bind(java_override_path)
+        .bind(jvm_memory_mode)
+        .bind(jvm_max_mb)
+        .bind(extra_jvm_args)
+        .bind(gpu_preference)
         .bind(bound_account_id)
         .bind(ime_guard_policy)
         .bind(jvm_gc_preset)

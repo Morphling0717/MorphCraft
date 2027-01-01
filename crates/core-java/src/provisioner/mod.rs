@@ -1,3 +1,4 @@
+mod adoptium_parser;
 pub mod adoptium_tuna;
 pub mod archive;
 pub mod mojang;
@@ -16,7 +17,11 @@ use tokio::sync::Mutex as AsyncMutex;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::scanner::{JavaArch, JavaRuntimeInfo, probe_java_executable, scan_java_runtimes};
+use crate::scanner::{
+    JavaArch, JavaRuntimeInfo, derive_javaw_path, get_warm_java_scan_snapshot,
+    invalidate_java_scan_cache, metadata_file_stamp, probe_java_executable,
+    scan_java_runtimes_opts,
+};
 
 pub use selector::{required_java_major, safe_join_under, select_best_java};
 
@@ -87,6 +92,78 @@ where
     }
 }
 
+async fn verify_java_executable_stamp(
+    exe_path: String,
+    expected_stamp: Option<(i64, i64)>,
+) -> bool {
+    tokio::task::spawn_blocking(move || {
+        let Ok(meta) = fs::metadata(&exe_path) else {
+            return false;
+        };
+        if !meta.is_file() {
+            return false;
+        }
+        let actual = metadata_file_stamp(&meta);
+        expected_stamp.is_none_or(|exp| actual == exp)
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// Fast-path Java runtime selector (`< 0.3 ms`): checks the warm 120s memory cache or SQLite
+/// `java_runtimes_cache`, picks `select_best_java`, and verifies ONLY the winning executable's
+/// `(file_size, mtime_ms)` via `spawn_blocking` `fs::metadata` (skipping the 36-directory + 11-Registry crawl).
+pub async fn try_select_warm_cached_java(
+    db: &Database,
+    managed_runtimes_dir: &Path,
+    required_major: u32,
+    host_arch: JavaArch,
+) -> Option<JavaRuntimeInfo> {
+    if let Some((warm_list, warm_stamps)) = get_warm_java_scan_snapshot(managed_runtimes_dir)
+        && let Some(winner) = select_best_java(&warm_list, required_major, host_arch).cloned()
+    {
+        let expected = warm_stamps.get(&winner.executable_path).copied();
+        if verify_java_executable_stamp(winner.executable_path.clone(), expected).await {
+            return Some(winner);
+        }
+        invalidate_java_scan_cache();
+        return None;
+    }
+
+    let rows = db.list_cached_java_runtimes().await.ok()?;
+    if rows.is_empty() {
+        return None;
+    }
+    let norm_managed = dunce::simplified(managed_runtimes_dir).to_path_buf();
+    let mut candidates = Vec::with_capacity(rows.len());
+    let mut stamps = HashMap::with_capacity(rows.len());
+
+    for row in rows {
+        let exe_path = Path::new(&row.executable_path);
+        if row.is_managed && !dunce::simplified(exe_path).starts_with(&norm_managed) {
+            continue;
+        }
+        stamps.insert(row.executable_path.clone(), (row.file_size, row.mtime_ms));
+        candidates.push(JavaRuntimeInfo {
+            executable_path: row.executable_path.clone(),
+            javaw_path: derive_javaw_path(exe_path),
+            java_version: row.java_version,
+            major_version: row.major_version.max(0) as u32,
+            arch: JavaArch::from_arch_str(&row.arch),
+            vendor: row.vendor,
+            is_managed: row.is_managed,
+        });
+    }
+
+    let winner = select_best_java(&candidates, required_major, host_arch)?.clone();
+    let expected = stamps.get(&winner.executable_path).copied();
+    if verify_java_executable_stamp(winner.executable_path.clone(), expected).await {
+        Some(winner)
+    } else {
+        None
+    }
+}
+
 /// Ensures a compatible Java runtime is present locally; if missing, silently provisions a
 /// portable runtime into `store/runtimes/` via BMCLAPI-accelerated Mojang Runtime Manifest
 /// with automatic Tsinghua TUNA / Adoptium v3 archive fallback.
@@ -138,7 +215,19 @@ pub async fn ensure_java_runtime(
     }
 
     let host_arch = JavaArch::host_arch();
-    let existing = run_cancellable(task_node, scan_java_runtimes(db, managed_runtimes_dir)).await?;
+    if let Some(warm_hit) = run_cancellable(task_node, async {
+        Ok(try_select_warm_cached_java(db, managed_runtimes_dir, required_major, host_arch).await)
+    })
+    .await?
+    {
+        return Ok(warm_hit);
+    }
+
+    let existing = run_cancellable(
+        task_node,
+        scan_java_runtimes_opts(db, managed_runtimes_dir, true),
+    )
+    .await?;
     if let Some(hit) = select_best_java(&existing, required_major, host_arch) {
         return Ok(hit.clone());
     }
@@ -159,8 +248,18 @@ pub async fn ensure_java_runtime(
     check_not_canceled(task_node).await?;
 
     // Re-check after acquiring the per-major lock in case a peer task just finished provisioning
-    let existing_after_lock =
-        run_cancellable(task_node, scan_java_runtimes(db, managed_runtimes_dir)).await?;
+    if let Some(warm_hit) = run_cancellable(task_node, async {
+        Ok(try_select_warm_cached_java(db, managed_runtimes_dir, required_major, host_arch).await)
+    })
+    .await?
+    {
+        return Ok(warm_hit);
+    }
+    let existing_after_lock = run_cancellable(
+        task_node,
+        scan_java_runtimes_opts(db, managed_runtimes_dir, false),
+    )
+    .await?;
     if let Some(hit) = select_best_java(&existing_after_lock, required_major, host_arch) {
         return Ok(hit.clone());
     }
@@ -243,8 +342,9 @@ pub async fn ensure_java_runtime(
         }
     };
 
-    // Refresh cache in DB
-    let _ = scan_java_runtimes(db, managed_runtimes_dir).await;
+    // Invalidate memory snapshot and refresh cache in DB + memory
+    invalidate_java_scan_cache();
+    let _ = scan_java_runtimes_opts(db, managed_runtimes_dir, true).await;
     Ok(provisioned)
 }
 

@@ -5,8 +5,9 @@ use url::Url;
 
 use super::YGG_MAX_METADATA_BYTES;
 use super::ssrf::{
-    fetch_with_ssrf_checked_redirects, normalize_api_root, parse_authlib_dnd_uri,
-    read_bounded_utf8_with_limit, validate_redirect_hop,
+    ensure_cross_origin_target_public_dns, fetch_with_ssrf_checked_redirects,
+    fetch_with_ssrf_checked_redirects_opts, is_same_origin, normalize_api_root,
+    parse_authlib_dnd_uri, read_bounded_utf8_with_limit, validate_redirect_hop,
 };
 
 /// Discovers a Yggdrasil server via ALI (`X-Authlib-Injector-API-Location` header) with
@@ -19,6 +20,8 @@ pub async fn discover_and_save_yggdrasil_server(
 ) -> AppResult<YggdrasilServerRow> {
     let initial_url = parse_authlib_dnd_uri(user_input).unwrap_or_else(|| user_input.to_string());
     let normalized_start = normalize_api_root(&initial_url)?;
+    let start_parsed = Url::parse(&normalized_start)
+        .map_err(|e| AppError::Validation(format!("无效起始皮肤站地址: {e}")))?;
 
     let (landed_url, resp) = fetch_with_ssrf_checked_redirects(net, &normalized_start).await?;
     let mut final_url = normalize_api_root(landed_url.as_str())?;
@@ -35,8 +38,14 @@ pub async fn discover_and_save_yggdrasil_server(
             .join(ali_val)
             .map_err(|e| AppError::Auth(format!("解析 ALI 响应头失败 ({ali_val}): {e}")))?;
         validate_redirect_hop(&landed_url, &resolved)?;
+        let ali_crossed_origin =
+            !is_same_origin(&start_parsed, &landed_url) || !is_same_origin(&landed_url, &resolved);
+        if ali_crossed_origin {
+            ensure_cross_origin_target_public_dns(&resolved).await?;
+        }
         let ali_start = normalize_api_root(resolved.as_str())?;
-        let (ali_landed, ali_resp) = fetch_with_ssrf_checked_redirects(net, &ali_start).await?;
+        let (ali_landed, ali_resp) =
+            fetch_with_ssrf_checked_redirects_opts(net, &ali_start, ali_crossed_origin).await?;
         final_url = normalize_api_root(ali_landed.as_str())?;
         if !ali_resp.status().is_success() {
             return Err(AppError::Auth(format!(

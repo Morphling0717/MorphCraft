@@ -11,7 +11,8 @@ pub use java_dao::JavaRuntimeCacheRow;
 pub use modplatform_dao::{InstallJobRow, OverrideBaselineRow};
 pub use storage_dao::{
     CasBlobRow, CasStorageStatsRow, FsFileCacheRow, InstanceContentJoinedRow, InstanceFileRow,
-    InstanceSnapshotRow, InstanceSnapshotSummaryRow, PendingMutationRow,
+    InstanceSaveCacheRow, InstanceSnapshotLightSummaryRow, InstanceSnapshotRow,
+    InstanceSnapshotSummaryRow, PendingMutationRow,
 };
 
 use std::path::Path;
@@ -29,9 +30,15 @@ use crate::backup::backup_before_migration;
 
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
+/// Dual-pool WAL SQLite handle:
+/// - `write_pool` (`max_connections = 1`): serializes `BEGIN IMMEDIATE` writers cleanly in Tokio's
+///   async semaphore with zero C-level `sqlite3_busy_timeout` thread-sleep jitter.
+/// - `read_pool` (`max_connections = 6`, `read_only = true`): serves concurrent UI `SELECT`s with
+///   zero blocking behind background CAS ingestion, icon backfill, or modpack updates.
 #[derive(Debug, Clone)]
 pub struct Database {
-    pool: SqlitePool,
+    write_pool: SqlitePool,
+    read_pool: SqlitePool,
 }
 
 #[derive(Debug, Clone)]
@@ -43,37 +50,67 @@ pub struct DatabaseHealth {
 }
 
 impl Database {
-    /// Connects to SQLite with WAL + `foreign_keys = ON` + 30s `busy_timeout`,
+    /// Connects to SQLite with split Read/Write WAL pools + `foreign_keys = ON` + 30s `busy_timeout`,
     /// creates a pre-migration hot backup when pending migrations exist, runs migrations,
     /// and reconciles interrupted `install_jobs` left behind by unexpected crashes.
     pub async fn connect_and_migrate(db_file: &Path, backups_dir: &Path) -> AppResult<Self> {
-        let existed_non_empty = db_file.metadata().map(|m| m.len() > 0).unwrap_or(false);
+        let is_in_memory = db_file.as_os_str() == ":memory:";
+        let existed_non_empty =
+            !is_in_memory && db_file.metadata().map(|m| m.len() > 0).unwrap_or(false);
 
-        let options = SqliteConnectOptions::new()
+        let write_options = SqliteConnectOptions::new()
             .filename(db_file)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(30))
+            .pragma("cache_size", "-16384")
+            .pragma("mmap_size", "67108864")
+            .pragma("temp_store", "MEMORY")
+            .pragma("journal_size_limit", "67108864")
+            .statement_cache_capacity(256)
             .optimize_on_close(true, None);
 
-        let pool = SqlitePoolOptions::new()
-            .max_connections(10)
-            .connect_with(options)
+        let write_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .min_connections(1)
+            .connect_with(write_options)
             .await
             .map_err(|e| AppError::Database(e.to_string()))?;
 
-        if existed_non_empty && has_pending_migrations(&pool).await? {
-            backup_before_migration(&pool, db_file, backups_dir).await?;
+        if existed_non_empty && has_pending_migrations(&write_pool).await? {
+            backup_before_migration(&write_pool, db_file, backups_dir).await?;
         }
 
         MIGRATOR
-            .run(&pool)
+            .run(&write_pool)
             .await
             .map_err(|e| AppError::Database(format!("migration failed: {e}")))?;
 
-        let db = Self { pool };
+        let read_pool = if is_in_memory {
+            write_pool.clone()
+        } else {
+            let read_options = SqliteConnectOptions::new()
+                .filename(db_file)
+                .read_only(true)
+                .busy_timeout(Duration::from_secs(30))
+                .pragma("cache_size", "-8192")
+                .pragma("mmap_size", "67108864")
+                .pragma("temp_store", "MEMORY")
+                .statement_cache_capacity(256);
+
+            SqlitePoolOptions::new()
+                .max_connections(6)
+                .connect_with(read_options)
+                .await
+                .map_err(|e| AppError::Database(e.to_string()))?
+        };
+
+        let db = Self {
+            write_pool,
+            read_pool,
+        };
         let recovered = db.recover_interrupted_jobs().await?;
         if recovered > 0 {
             info!(
@@ -85,17 +122,37 @@ impl Database {
         Ok(db)
     }
 
-    /// Starts a `BEGIN IMMEDIATE` write transaction to prevent WAL read-to-write lock-upgrade
-    /// instant `SQLITE_BUSY` failures that bypass `busy_timeout`.
+    /// Starts a `BEGIN IMMEDIATE` write transaction on the serialized `write_pool` (`max = 1`),
+    /// preventing WAL read-to-write lock-upgrade `SQLITE_BUSY` stalls while leaving `read_pool` free.
     pub async fn begin_immediate(&self) -> AppResult<Transaction<'_, Sqlite>> {
-        self.pool
+        self.write_pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|e| AppError::Database(e.to_string()))
     }
 
+    /// Dedicated concurrent read-only WAL pool (`max_connections = 6`).
+    #[inline]
+    pub fn read_pool(&self) -> &SqlitePool {
+        &self.read_pool
+    }
+
+    /// Dedicated serialized write pool (`max_connections = 1`).
+    #[inline]
+    pub fn write_pool(&self) -> &SqlitePool {
+        &self.write_pool
+    }
+
+    /// Returns the primary read-write pool (retained for integration tests executing raw SQL).
+    #[inline]
     pub fn pool(&self) -> &SqlitePool {
-        &self.pool
+        &self.write_pool
+    }
+
+    /// Closes both reader and writer SQLite connection pools cleanly (releasing OS file handles).
+    pub async fn close(&self) {
+        self.read_pool.close().await;
+        self.write_pool.close().await;
     }
 
     /// Startup self-healing: transitions stale `running`/`canceling` `install_jobs`
@@ -153,25 +210,25 @@ impl Database {
 
     pub async fn health_check(&self) -> AppResult<DatabaseHealth> {
         let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode;")
-            .fetch_one(&self.pool)
+            .fetch_one(&self.write_pool)
             .await
             .map_err(|e| AppError::Database(e.to_string()))?;
 
         let fk: i64 = sqlx::query_scalar("PRAGMA foreign_keys;")
-            .fetch_one(&self.pool)
+            .fetch_one(&self.write_pool)
             .await
             .map_err(|e| AppError::Database(e.to_string()))?;
 
         let table_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != '_sqlx_migrations'",
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&self.read_pool)
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 
         let interrupted: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM install_jobs WHERE state = 'interrupted'")
-                .fetch_one(&self.pool)
+                .fetch_one(&self.read_pool)
                 .await
                 .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -183,11 +240,11 @@ impl Database {
         })
     }
 
-    /// Reads a JSON-serialized setting value from `app_settings`.
+    /// Reads a JSON-serialized setting value from `app_settings` via `read_pool`.
     pub async fn get_setting<T: DeserializeOwned>(&self, key: &str) -> AppResult<Option<T>> {
         let row = sqlx::query("SELECT value_json FROM app_settings WHERE key = ?")
             .bind(key)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&self.read_pool)
             .await
             .map_err(|e| AppError::Database(e.to_string()))?;
 

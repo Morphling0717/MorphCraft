@@ -1,5 +1,8 @@
 pub mod bootstrap;
+pub mod catalog_cache;
+pub mod fallback_items;
 pub mod media_protocol;
+pub mod memory_lru;
 pub mod procedural_blocks;
 pub mod skin_avatar;
 
@@ -78,6 +81,7 @@ pub struct McBlockTextureDto {
 pub struct McNativeTexturePackDto {
     pub source_label: String,
     pub blocks: Vec<McBlockTextureDto>,
+    pub fallback_items: Vec<McBlockTextureDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -108,6 +112,7 @@ pub struct AccountSkinAvatarDto {
     pub skin_data_url: String,
     pub cape_data_url: Option<String>,
     pub slim_arms: bool,
+    pub has_custom_skin: bool,
     pub is_fallback: bool,
 }
 
@@ -115,7 +120,11 @@ pub struct AccountSkinAvatarDto {
 pub struct VisualAssetCache {
     texture_packs: RwLock<HashMap<String, Arc<McNativeTexturePackDto>>>,
     instance_game_dirs: RwLock<HashMap<String, PathBuf>>,
+    pub media_bytes: memory_lru::McmediaSmallByteCache,
+    pub skin_avatars: memory_lru::SkinAvatarLruCache,
+    pub media_summaries: memory_lru::VisualMediaSummaryCache,
     bootstrap_lock: tokio::sync::Mutex<()>,
+    fallback_items_lock: tokio::sync::Mutex<()>,
 }
 
 impl VisualAssetCache {
@@ -127,14 +136,28 @@ impl VisualAssetCache {
         self.bootstrap_lock.lock().await
     }
 
+    pub async fn lock_fallback_items(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.fallback_items_lock.lock().await
+    }
+
     pub fn clear_cached_packs(&self) {
         self.texture_packs.write().clear();
+        self.skin_avatars.invalidate("default-steve");
     }
 
     pub fn register_instance_game_dir(&self, instance_id: &str, game_dir: PathBuf) {
         self.instance_game_dirs
             .write()
             .insert(instance_id.to_string(), game_dir);
+    }
+
+    pub fn remove_instance_game_dir(&self, instance_id: &str) {
+        self.instance_game_dirs.write().remove(instance_id);
+        self.media_summaries.invalidate(instance_id);
+        self.media_bytes
+            .invalidate_prefix(&format!("save-icon/{instance_id}/"));
+        self.media_bytes
+            .invalidate_prefix(&format!("screenshot/{instance_id}/"));
     }
 
     pub fn lookup_instance_game_dir(&self, instance_id: &str) -> Option<PathBuf> {
@@ -350,14 +373,20 @@ pub fn load_or_extract_mc_textures(
     let resourcepacks = collect_active_resourcepack_zips(instance_game_dir);
     let sealed_bundle = self::bootstrap::sealed_visual_bundle_path(paths);
     let baseline_bundle = sealed_bundle.is_file().then_some(sealed_bundle);
+    let sealed_items = self::fallback_items::sealed_fallback_items_path(paths);
+    let baseline_items = sealed_items.is_file().then_some(sealed_items);
 
     let cache_key = format!(
-        "jar:{}|base:{}|packs:{}",
+        "jar:{}|base:{}|items:{}|packs:{}",
         client_jar
             .as_ref()
             .map(|(_, p)| p.display().to_string())
             .unwrap_or_else(|| "none".to_string()),
         baseline_bundle
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "none".to_string()),
+        baseline_items
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "none".to_string()),
@@ -372,9 +401,10 @@ pub fn load_or_extract_mc_textures(
         return hit;
     }
 
-    let pack = build_texture_pack_with_baseline(
+    let pack = build_texture_pack_with_baseline_and_items(
         client_jar.as_ref(),
         baseline_bundle.as_deref(),
+        baseline_items.as_deref(),
         &resourcepacks,
     );
     let arc = Arc::new(pack);
@@ -386,7 +416,7 @@ pub fn build_texture_pack_from_sources(
     client_jar: Option<&(String, PathBuf)>,
     resourcepacks: &[(String, PathBuf)],
 ) -> McNativeTexturePackDto {
-    build_texture_pack_with_baseline(client_jar, None, resourcepacks)
+    build_texture_pack_with_baseline_and_items(client_jar, None, None, resourcepacks)
 }
 
 pub fn build_texture_pack_with_baseline(
@@ -394,12 +424,27 @@ pub fn build_texture_pack_with_baseline(
     baseline_bundle: Option<&Path>,
     resourcepacks: &[(String, PathBuf)],
 ) -> McNativeTexturePackDto {
+    build_texture_pack_with_baseline_and_items(client_jar, baseline_bundle, None, resourcepacks)
+}
+
+fn build_texture_pack_with_baseline_and_items(
+    client_jar: Option<&(String, PathBuf)>,
+    baseline_bundle: Option<&Path>,
+    baseline_items: Option<&Path>,
+    resourcepacks: &[(String, PathBuf)],
+) -> McNativeTexturePackDto {
     let mut found: HashMap<String, McBlockTextureDto> = HashMap::new();
+    let mut found_items: HashMap<String, McBlockTextureDto> = HashMap::new();
     let mut used_pack_label: Option<String> = None;
 
     for (label, zip_path) in resourcepacks {
         let before = found.len();
         extract_blocks_from_zip(zip_path, "resourcepack", &mut found);
+        self::fallback_items::extract_fallback_items_from_zip(
+            zip_path,
+            "resourcepack",
+            &mut found_items,
+        );
         if found.len() > before && used_pack_label.is_none() {
             used_pack_label = Some(label.clone());
         }
@@ -409,6 +454,11 @@ pub fn build_texture_pack_with_baseline(
     if let Some((ver, jar_path)) = client_jar {
         let before = found.len();
         extract_blocks_from_zip(jar_path, "client_jar", &mut found);
+        self::fallback_items::extract_fallback_items_from_zip(
+            jar_path,
+            "client_jar",
+            &mut found_items,
+        );
         if found.len() > before {
             used_jar_label = Some(format!("Minecraft {ver}"));
         }
@@ -420,6 +470,14 @@ pub fn build_texture_pack_with_baseline(
         if found.len() > before && used_jar_label.is_none() {
             used_jar_label = Some("Minecraft 1.21.4".to_string());
         }
+    }
+
+    if let Some(items_path) = baseline_items {
+        self::fallback_items::extract_fallback_items_from_zip(
+            items_path,
+            "client_jar",
+            &mut found_items,
+        );
     }
 
     let mut blocks = Vec::with_capacity(CANONICAL_VOXEL_BLOCKS.len());
@@ -438,6 +496,26 @@ pub fn build_texture_pack_with_baseline(
         }
     }
 
+    for extra_block_id in [
+        "enchanting_table_top",
+        "enchanting_table_side",
+        "enchanting_table_bottom",
+        "bookshelf",
+        "netherrack",
+    ] {
+        if let Some(tex) = found_items.get(extra_block_id) {
+            blocks.push(tex.clone());
+        }
+    }
+
+    let mut fallback_items =
+        Vec::with_capacity(self::fallback_items::CANONICAL_FALLBACK_ITEMS.len());
+    for &(item_id, _) in self::fallback_items::CANONICAL_FALLBACK_ITEMS {
+        if let Some(tex) = found_items.remove(item_id) {
+            fallback_items.push(tex);
+        }
+    }
+
     let source_label = match (used_pack_label, used_jar_label) {
         (Some(rp), Some(jar)) => format!("{rp} · {jar}"),
         (Some(rp), None) => rp,
@@ -448,6 +526,7 @@ pub fn build_texture_pack_with_baseline(
     McNativeTexturePackDto {
         source_label,
         blocks,
+        fallback_items,
     }
 }
 

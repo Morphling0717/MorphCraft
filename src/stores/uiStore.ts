@@ -6,20 +6,9 @@ import type {
   UiErrorPayload_Serialize,
 } from "../bindings";
 
-export type ThemePreset = "emerald" | "cyan" | "amber" | "violet";
-
-export function normalizeThemePreset(raw: string | null | undefined): ThemePreset {
-  const lower = (raw ?? "").trim().toLowerCase();
-  if (lower === "cyan" || lower === "amber" || lower === "violet") {
-    return lower;
-  }
-  return "emerald";
-}
-
 interface UiStoreState {
   geekMode: boolean;
   reducedMotion: boolean;
-  themePreset: ThemePreset;
   stickyKeysDismissed: boolean;
   activeError: UiErrorPayload_Serialize | null;
   activeCrashReport: CrashDiagnosisReport_Serialize | null;
@@ -27,7 +16,6 @@ interface UiStoreState {
   msPolling: boolean;
   setGeekMode: (enabled: boolean) => void;
   setReducedMotion: (enabled: boolean) => void;
-  setThemePreset: (preset: ThemePreset) => void;
   dismissStickyKeysBanner: () => void;
   showError: (err: UiErrorPayload_Serialize) => void;
   clearError: () => void;
@@ -40,7 +28,6 @@ interface UiStoreState {
 export const useUiStore = create<UiStoreState>((set) => ({
   geekMode: false,
   reducedMotion: false,
-  themePreset: "emerald",
   stickyKeysDismissed: false,
   activeError: null,
   activeCrashReport: null,
@@ -51,10 +38,6 @@ export const useUiStore = create<UiStoreState>((set) => ({
   setReducedMotion: (enabled) => {
     document.body.classList.toggle("reduced-motion", enabled);
     set({ reducedMotion: enabled });
-  },
-  setThemePreset: (preset) => {
-    document.body.dataset.themePreset = preset;
-    set({ themePreset: preset });
   },
   dismissStickyKeysBanner: () => set({ stickyKeysDismissed: true }),
   showError: (err) => set({ activeError: err }),

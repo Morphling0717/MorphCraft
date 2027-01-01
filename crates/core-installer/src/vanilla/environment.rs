@@ -25,8 +25,9 @@ use crate::synthesizer::{resolve_component_row, synthesize_vanilla_components};
 use crate::version_json::{RuntimeContext, VersionJson, maven_coord_to_path};
 
 use super::assets_and_lock::{
-    compute_components_lock_fingerprint, enqueue_assets_with_warm_lock, materialize_legacy_assets,
-    read_install_lock, write_install_lock,
+    check_warm_client_jar_stamp, compute_components_lock_fingerprint,
+    enqueue_assets_with_warm_lock, filter_verified_warm_artifacts, materialize_legacy_assets,
+    read_install_lock_async, write_install_lock_with_stamps,
 };
 use super::download_batch::{
     build_library_download_candidates, has_missing_local_processor_outputs,
@@ -50,10 +51,19 @@ pub async fn ensure_vanilla_version_json_cached(
     fs::create_dir_all(&versions_dir)
         .map_err(|e| AppError::io(format!("创建版本清单目录 {}", versions_dir.display()), e))?;
     let version_json_path = versions_dir.join(format!("{safe_mc}.json"));
-    if version_json_path.is_file() {
-        let raw = fs::read_to_string(&version_json_path)
-            .map_err(|e| AppError::io("读取缓存的 version.json", e))?;
-        return Ok(serde_json::from_str(&raw)?);
+    let vjson_probe = version_json_path.clone();
+    if let Some(cached_vjson) = tokio::task::spawn_blocking(move || -> Option<VersionJson> {
+        if !vjson_probe.is_file() {
+            return None;
+        }
+        let raw = fs::read_to_string(&vjson_probe).ok()?;
+        serde_json::from_str(&raw).ok()
+    })
+    .await
+    .ok()
+    .flatten()
+    {
+        return Ok(cached_vjson);
     }
     if let Some(node) = task_node {
         node.set_message(format!("正在拉取 Minecraft {safe_mc} 版本清单..."));
@@ -132,6 +142,10 @@ pub async fn ensure_vanilla_files_ready(
         );
     }
 
+    let lock_path = instance_root.join(".install-lock.json");
+    let current_fingerprint = compute_components_lock_fingerprint(&component_rows);
+    let existing_lock = read_install_lock_async(lock_path.clone()).await;
+
     let req_java_major = required_java_major(
         safe_mc,
         vanilla_version
@@ -159,8 +173,15 @@ pub async fn ensure_vanilla_files_ready(
                 UID_FORGE | UID_NEOFORGE | UID_OPTIFINE
             )
     });
-    let mut client_jar_already_verified = false;
+    let mut client_jar_already_verified = check_warm_client_jar_stamp(
+        existing_lock.as_ref(),
+        safe_mc,
+        &current_fingerprint,
+        &client_jar,
+    )
+    .await;
     if has_patcher_component
+        && !client_jar_already_verified
         && let Some(client_dl) = vanilla_version
             .downloads
             .as_ref()
@@ -408,10 +429,64 @@ pub async fn ensure_vanilla_files_ready(
         ensure_transformer_discovery_bridge(&libraries_dir)?;
     }
 
+    let asset_index_id = norm
+        .merged_version
+        .asset_index
+        .as_ref()
+        .map(|a| a.id.clone());
+    let java_arch_str = format!("{:?}", java_runtime.arch);
+    let warm_lock_matches = existing_lock.as_ref().is_some_and(|lock| {
+        lock.mc_version == safe_mc
+            && lock.components_fingerprint == current_fingerprint
+            && lock.asset_index_id == asset_index_id
+            && lock.java_arch == java_arch_str
+    });
+
+    // Gather all artifact destination paths first so warm launches can verify all `(size, mtime_ms)`
+    // stamps in ONE `spawn_blocking` pass (`~1.2 ms` for 150 JARs) instead of re-reading 250+ MiB!
+    let mut all_artifact_candidates: Vec<PathBuf> = vec![client_jar.clone()];
+    for lib in &norm.active_libraries {
+        if let Some(rel) = lib
+            .downloads
+            .as_ref()
+            .and_then(|d| d.artifact.as_ref())
+            .and_then(|a| a.path.clone())
+            .or_else(|| maven_coord_to_path(&lib.name))
+            && let Ok(dst) = safe_join_under(&libraries_dir, &rel)
+        {
+            all_artifact_candidates.push(dst);
+        }
+    }
+    for (lib, _key, native_art) in &norm.native_libraries {
+        if let Some(rel) = native_art
+            .path
+            .clone()
+            .or_else(|| maven_coord_to_path(&lib.name))
+            && let Ok(dst) = safe_join_under(&libraries_dir, &rel)
+        {
+            all_artifact_candidates.push(dst);
+        }
+    }
+    if !norm.legacy_fml_libs.is_empty() {
+        let fml_lib_dir = game_dir.join("lib");
+        for fml in &norm.legacy_fml_libs {
+            if let Ok(dst) = safe_join_under(&fml_lib_dir, &fml.local_filename) {
+                all_artifact_candidates.push(dst);
+            }
+        }
+    }
+    let warm_verified_artifacts = filter_verified_warm_artifacts(
+        existing_lock.as_ref(),
+        warm_lock_matches,
+        all_artifact_candidates.clone(),
+    )
+    .await;
+
     let mut download_queue: Vec<DownloadRequest> = Vec::new();
     let mut queued_dests: HashSet<PathBuf> = HashSet::new();
 
     if !client_jar_already_verified
+        && !warm_verified_artifacts.contains(&client_jar)
         && let Some(client_dl) = norm
             .merged_version
             .downloads
@@ -447,46 +522,49 @@ pub async fn ensure_vanilla_files_ready(
             continue;
         };
         let dst = safe_join_under(&libraries_dir, &rel_path)?;
+        let is_warm_verified = warm_verified_artifacts.contains(&dst);
 
         let is_local_generated =
             lib.name.starts_with("optifine:") || lib.name.starts_with(&format!("{BRIDGE_GROUP}:"));
 
-        if let Some(art) = lib.downloads.as_ref().and_then(|d| d.artifact.as_ref()) {
-            let art_sha1 = non_empty_sha1(art.sha1.as_deref());
-            let skip_offline_cached =
-                art_sha1.is_none() && existing_hashless_artifact_ready(&dst, art.size);
-            if !art.url.trim().is_empty()
-                && !skip_offline_cached
-                && queued_dests.insert(dst.clone())
-            {
-                download_queue.push(DownloadRequest::from_official(
-                    &art.url,
+        if !is_warm_verified {
+            if let Some(art) = lib.downloads.as_ref().and_then(|d| d.artifact.as_ref()) {
+                let art_sha1 = non_empty_sha1(art.sha1.as_deref());
+                let skip_offline_cached =
+                    art_sha1.is_none() && existing_hashless_artifact_ready(&dst, art.size);
+                if !art.url.trim().is_empty()
+                    && !skip_offline_cached
+                    && queued_dests.insert(dst.clone())
+                {
+                    download_queue.push(DownloadRequest::from_official(
+                        &art.url,
+                        net.mirror_preference(),
+                        dst.clone(),
+                        art_sha1,
+                        art.size,
+                    ));
+                }
+            } else if !is_local_generated && !dst.is_file() && queued_dests.insert(dst.clone()) {
+                let candidates = build_library_download_candidates(
+                    &lib.name,
+                    &rel_path,
+                    lib.url.as_deref(),
                     net.mirror_preference(),
-                    dst.clone(),
-                    art_sha1,
-                    art.size,
-                ));
+                );
+                download_queue.push(DownloadRequest {
+                    candidates,
+                    destination: dst.clone(),
+                    expected_hash: None,
+                    expected_size: None,
+                    is_long_tail: false,
+                });
             }
-        } else if !is_local_generated && !dst.is_file() && queued_dests.insert(dst.clone()) {
-            let candidates = build_library_download_candidates(
-                &lib.name,
-                &rel_path,
-                lib.url.as_deref(),
-                net.mirror_preference(),
-            );
-            download_queue.push(DownloadRequest {
-                candidates,
-                destination: dst.clone(),
-                expected_hash: None,
-                expected_size: None,
-                is_long_tail: false,
-            });
-        }
 
-        if let Some(cs) = &lib.checksums
-            && !cs.is_empty()
-        {
-            checksum_guarded_jars.push((dst.clone(), cs.clone()));
+            if let Some(cs) = &lib.checksums
+                && !cs.is_empty()
+            {
+                checksum_guarded_jars.push((dst.clone(), cs.clone()));
+            }
         }
 
         if seen_cp.insert(dst.clone()) {
@@ -502,20 +580,22 @@ pub async fn ensure_vanilla_files_ready(
             .or_else(|| maven_coord_to_path(&lib.name));
         if let Some(rel_path) = rel {
             let dst = safe_join_under(&libraries_dir, &rel_path)?;
-            let native_sha1 = non_empty_sha1(native_art.sha1.as_deref());
-            let skip_offline_cached =
-                native_sha1.is_none() && existing_hashless_artifact_ready(&dst, native_art.size);
-            if !native_art.url.trim().is_empty()
-                && !skip_offline_cached
-                && queued_dests.insert(dst.clone())
-            {
-                download_queue.push(DownloadRequest::from_official(
-                    &native_art.url,
-                    net.mirror_preference(),
-                    dst.clone(),
-                    native_sha1,
-                    native_art.size,
-                ));
+            if !warm_verified_artifacts.contains(&dst) {
+                let native_sha1 = non_empty_sha1(native_art.sha1.as_deref());
+                let skip_offline_cached = native_sha1.is_none()
+                    && existing_hashless_artifact_ready(&dst, native_art.size);
+                if !native_art.url.trim().is_empty()
+                    && !skip_offline_cached
+                    && queued_dests.insert(dst.clone())
+                {
+                    download_queue.push(DownloadRequest::from_official(
+                        &native_art.url,
+                        net.mirror_preference(),
+                        dst.clone(),
+                        native_sha1,
+                        native_art.size,
+                    ));
+                }
             }
             let excludes = lib
                 .extract
@@ -531,7 +611,7 @@ pub async fn ensure_vanilla_files_ready(
         fs::create_dir_all(&fml_lib_dir).map_err(|e| AppError::io("创建 1.5.2 lib 目录", e))?;
         for fml in &norm.legacy_fml_libs {
             let dst = safe_join_under(&fml_lib_dir, &fml.local_filename)?;
-            if queued_dests.insert(dst.clone()) {
+            if !warm_verified_artifacts.contains(&dst) && queued_dests.insert(dst.clone()) {
                 download_queue.push(DownloadRequest::from_official(
                     &fml.official_url,
                     net.mirror_preference(),
@@ -543,26 +623,12 @@ pub async fn ensure_vanilla_files_ready(
         }
     }
 
-    let lock_path = instance_root.join(".install-lock.json");
-    let current_fingerprint = compute_components_lock_fingerprint(&component_rows);
-    let asset_index_id = norm
-        .merged_version
-        .asset_index
-        .as_ref()
-        .map(|a| a.id.clone());
-    let java_arch_str = format!("{:?}", java_runtime.arch);
-    let warm_lock_matches = read_install_lock(&lock_path).is_some_and(|lock| {
-        lock.mc_version == safe_mc
-            && lock.components_fingerprint == current_fingerprint
-            && lock.asset_index_id == asset_index_id
-            && lock.java_arch == java_arch_str
-    });
-
     let asset_plan = enqueue_assets_with_warm_lock(
         net,
         &assets_dir,
         game_dir,
         norm.merged_version.asset_index.as_ref(),
+        existing_lock.as_ref(),
         warm_lock_matches,
         &mut queued_dests,
         &mut download_queue,
@@ -596,24 +662,25 @@ pub async fn ensure_vanilla_files_ready(
         classpath_jars.push(client_jar.clone());
     }
 
-    let _ = write_install_lock(
-        &lock_path,
-        safe_mc,
+    let _ = write_install_lock_with_stamps(
+        lock_path,
+        safe_mc.to_string(),
         current_fingerprint,
         asset_index_id,
-        &java_arch_str,
-    );
-
+        java_arch_str,
+        client_jar.clone(),
+        all_artifact_candidates,
+        asset_plan.index_file_path,
+        asset_plan.sample_object_paths,
+        asset_plan.has_legacy_target,
+    )
+    .await;
     db.update_instance_install_stage(&instance.id, "ready")
         .await?;
     info!(
-        instance = %instance.name,
-        mc_version = %safe_mc,
-        loader = %instance.primary_loader,
-        components = patches.len(),
-        java = %java_runtime.java_version,
-        arch = ?java_runtime.arch,
-        libs = classpath_jars.len(),
+        instance = %instance.name, mc_version = %safe_mc, loader = %instance.primary_loader,
+        components = patches.len(), java = %java_runtime.java_version,
+        arch = ?java_runtime.arch, libs = classpath_jars.len(),
         "Instance environment verified and ready"
     );
 

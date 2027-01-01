@@ -10,8 +10,9 @@ use crate::vault::CredentialVault;
 
 use super::oauth_flow::exchange_refresh_token;
 use super::{
-    AUTH_HTTP_TIMEOUT, MC_ENTITLEMENTS_LICENSE_URL, MC_ENTITLEMENTS_MCSTORE_URL, MC_PROFILE_URL,
-    MC_XBOX_LOGIN_URL, StoredMsTokens, XBL_AUTH_URL, XSTS_AUTH_URL, read_auth_json, read_auth_text,
+    AUTH_HTTP_TIMEOUT, MC_ENTITLEMENTS_LICENSE_URL, MC_ENTITLEMENTS_MCSTORE_URL,
+    MC_LAUNCHER_LOGIN_URL, MC_PROFILE_URL, MC_XBOX_LOGIN_URL, StoredMsTokens, XBL_AUTH_URL,
+    XSTS_AUTH_URL, read_auth_json, read_auth_text,
 };
 
 pub(super) struct McSession {
@@ -234,6 +235,7 @@ pub(super) async fn exchange_ms_to_minecraft(
                 client
                     .post(XBL_AUTH_URL)
                     .header("Accept", "application/json")
+                    .header("x-xbl-contract-version", "1")
                     .json(&xbl_payload)
             },
         ),
@@ -272,6 +274,7 @@ pub(super) async fn exchange_ms_to_minecraft(
                 client
                     .post(XSTS_AUTH_URL)
                     .header("Accept", "application/json")
+                    .header("x-xbl-contract-version", "1")
                     .json(&xsts_payload)
             },
         ),
@@ -288,35 +291,95 @@ pub(super) async fn exchange_ms_to_minecraft(
     }
     let xsts: XblResponse = read_auth_json(xsts_resp, "解析 XSTS 响应失败").await?;
 
-    // 3. Minecraft Services Login with Xbox
-    let mc_login_payload = serde_json::json!({
-        "identityToken": format!("XBL3.0 x={uhs};{}", xsts.token)
+    // 3. Minecraft Services Login: try modern `/launcher/login` (`PC_LAUNCHER`, PrismLauncher) first,
+    //    then fall back to `/authentication/login_with_xbox` (HMCL) if non-2xx.
+    let xtoken_value = format!("XBL3.0 x={uhs};{}", xsts.token);
+    let launcher_payload = serde_json::json!({
+        "xtoken": xtoken_value,
+        "platform": "PC_LAUNCHER"
     });
-    let mc_login_resp = run_cancellable(
+    let launcher_resp = run_cancellable(
         cancel_token,
         net.send_request_with_proxy_bypass(
             false,
             AUTH_HTTP_TIMEOUT,
-            "连接 Minecraft 正版认证服务",
-            |client| client.post(MC_XBOX_LOGIN_URL).json(&mc_login_payload),
+            "连接 Minecraft 启动器正版认证服务",
+            |client| {
+                client
+                    .post(MC_LAUNCHER_LOGIN_URL)
+                    .header("Accept", "application/json")
+                    .json(&launcher_payload)
+            },
         ),
     )
     .await?;
-    if !mc_login_resp.status().is_success() {
-        let code = mc_login_resp.status().as_u16();
-        let body = read_auth_text(mc_login_resp, "读取 MC 认证错误响应")
+
+    let mc_login: McLoginResp = if launcher_resp.status().is_success() {
+        read_auth_json(launcher_resp, "解析 Minecraft 令牌失败").await?
+    } else {
+        let launcher_code = launcher_resp.status().as_u16();
+        let launcher_body = read_auth_text(launcher_resp, "读取 launcher/login 错误响应")
             .await
             .unwrap_or_default();
-        if code == 403 || body.contains("Invalid app registration") {
-            return Err(AppError::Auth(
-                "Minecraft 正版认证被拒 (HTTP 403 Invalid app registration)：当前使用的 Azure Client ID 尚未通过 Mojang 官方白名单审核。请前往 https://aka.ms/mce-reviewappid 提交应用审核通过后再试。".to_string(),
-            ));
+
+        let mc_login_payload = serde_json::json!({
+            "identityToken": format!("XBL3.0 x={uhs};{}", xsts.token)
+        });
+        let mc_login_resp = run_cancellable(
+            cancel_token,
+            net.send_request_with_proxy_bypass(
+                false,
+                AUTH_HTTP_TIMEOUT,
+                "连接 Minecraft 正版认证服务",
+                |client| {
+                    client
+                        .post(MC_XBOX_LOGIN_URL)
+                        .header("Accept", "application/json")
+                        .json(&mc_login_payload)
+                },
+            ),
+        )
+        .await?;
+
+        if mc_login_resp.status().is_success() {
+            read_auth_json(mc_login_resp, "解析 Minecraft 令牌失败").await?
+        } else {
+            let code = mc_login_resp.status().as_u16();
+            let body = read_auth_text(mc_login_resp, "读取 login_with_xbox 错误响应")
+                .await
+                .unwrap_or_default();
+            warn!(
+                launcher_status = launcher_code,
+                launcher_body = %launcher_body,
+                xbox_login_status = code,
+                xbox_login_body = %body,
+                "Minecraft Services rejected Xbox/XSTS token exchange"
+            );
+
+            let combined = format!("{launcher_body} {body}");
+            let combined_lower = combined.to_ascii_lowercase();
+            if combined_lower.contains("the request is blocked")
+                || combined_lower.contains("azure front door")
+                || combined_lower.contains("<html")
+            {
+                return Err(AppError::Auth(format!(
+                    "Minecraft 认证网关拦截了当前网络请求 (HTTP {code} WAF Blocked)：常见于代理/加速器出口 IP 被微软风控，请尝试关闭或切换代理节点后重试。"
+                )));
+            }
+            if combined_lower.contains("invalid app registration")
+                || (code == 403 && launcher_code == 403)
+            {
+                let snippet: String = body.trim().chars().take(180).collect();
+                return Err(AppError::Auth(format!(
+                    "Mojang 生产网关暂未放行该 Client ID (HTTP {code})：如果你刚收到 Mojang Enforcement 的审核通过邮件，微软后台将白名单同步部署到全球 api.minecraftservices.com 节点通常需要数小时至 1~2 个工作日（服务端原始响应：{snippet}）。"
+                )));
+            }
+            let snippet: String = body.trim().chars().take(180).collect();
+            return Err(AppError::Auth(format!(
+                "Minecraft 正版认证失败 (HTTP {code})：{snippet}"
+            )));
         }
-        return Err(AppError::Auth(format!(
-            "Minecraft 正版认证失败 (HTTP {code})：请检查系统时间是否准确或网络是否正常。"
-        )));
-    }
-    let mc_login: McLoginResp = read_auth_json(mc_login_resp, "解析 Minecraft 令牌失败").await?;
+    };
 
     // 4. MANDATORY: `GET /entitlements/mcstore` BEFORE `/minecraft/profile` to activate XGP licenses (HMCL #2979!)
     let mcstore_res = run_cancellable(

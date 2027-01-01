@@ -54,11 +54,21 @@ impl McmodEntry {
     }
 }
 
+struct SearchableMeta {
+    zh_lower: String,
+    zh_compact: String,
+    zh_char_len: i64,
+    abbr_lower: String,
+    en_lower: String,
+}
+
 struct CategoryIndex {
     entries: Vec<McmodEntry>,
+    search_meta: Vec<SearchableMeta>,
     by_modrinth_slug: HashMap<String, usize>,
     by_curseforge_slug: HashMap<String, usize>,
     by_mod_id: HashMap<String, usize>,
+    by_compact_name: HashMap<String, usize>,
 }
 
 impl CategoryIndex {
@@ -66,10 +76,13 @@ impl CategoryIndex {
         let raw_bytes = zstd::stream::decode_all(Cursor::new(compressed)).unwrap_or_default();
         let text = String::from_utf8_lossy(&raw_bytes);
 
-        let mut entries = Vec::with_capacity(if is_modpack { 1_600 } else { 32_000 });
+        let cap = if is_modpack { 1_600 } else { 32_000 };
+        let mut entries = Vec::with_capacity(cap);
+        let mut search_meta = Vec::with_capacity(cap);
         let mut by_modrinth_slug = HashMap::new();
         let mut by_curseforge_slug = HashMap::new();
         let mut by_mod_id = HashMap::new();
+        let mut by_compact_name = HashMap::with_capacity(cap * 2);
 
         for raw_line in text.lines() {
             let line = raw_line.trim();
@@ -112,13 +125,46 @@ impl CategoryIndex {
             let idx = entries.len();
             if !mr_slug.is_empty() {
                 by_modrinth_slug.entry(mr_slug.clone()).or_insert(idx);
+                let ck = normalize_compact_key(&mr_slug);
+                if ck.len() >= 3 {
+                    by_compact_name.entry(ck).or_insert(idx);
+                }
             }
             if !cf_slug.is_empty() {
                 by_curseforge_slug.entry(cf_slug.clone()).or_insert(idx);
+                let ck = normalize_compact_key(&cf_slug);
+                if ck.len() >= 3 {
+                    by_compact_name.entry(ck).or_insert(idx);
+                }
+            }
+            if !en_name.is_empty() {
+                let ck = normalize_compact_key(&en_name);
+                if ck.len() >= 3 {
+                    by_compact_name.entry(ck).or_insert(idx);
+                }
+            }
+            if !zh_name.is_empty() {
+                let ck = normalize_compact_key(&zh_name);
+                if ck.len() >= 2 {
+                    by_compact_name.entry(ck).or_insert(idx);
+                }
             }
             for mid in &mod_ids {
                 by_mod_id.entry(mid.clone()).or_insert(idx);
             }
+
+            let zh_lower = zh_name.to_ascii_lowercase();
+            let zh_compact: String = zh_lower.chars().filter(|c| !c.is_whitespace()).collect();
+            let zh_char_len = zh_lower.chars().count() as i64;
+            let abbr_lower = abbr.to_ascii_lowercase();
+            let en_lower = en_name.to_ascii_lowercase();
+            search_meta.push(SearchableMeta {
+                zh_lower,
+                zh_compact,
+                zh_char_len,
+                abbr_lower,
+                en_lower,
+            });
 
             entries.push(McmodEntry {
                 mcmod_id,
@@ -134,9 +180,11 @@ impl CategoryIndex {
 
         Self {
             entries,
+            search_meta,
             by_modrinth_slug,
             by_curseforge_slug,
             by_mod_id,
+            by_compact_name,
         }
     }
 
@@ -187,52 +235,46 @@ impl CategoryIndex {
         }
         let q_lower = q.to_ascii_lowercase();
         let q_compact: String = q_lower.chars().filter(|c| !c.is_whitespace()).collect();
+        let check_compact = q_compact.chars().count() >= 2;
 
         let mut scored: Vec<(i64, u32, usize)> = Vec::new();
-        for (idx, entry) in self.entries.iter().enumerate() {
+        for (idx, (entry, sm)) in self.entries.iter().zip(self.search_meta.iter()).enumerate() {
             let mut score: i64 = 0;
 
-            let zh_lower = entry.zh_name.to_ascii_lowercase();
-            let abbr_lower = entry.abbr.to_ascii_lowercase();
-            let en_lower = entry.en_name.to_ascii_lowercase();
-
-            if !zh_lower.is_empty() {
-                if zh_lower == q_lower {
+            if !sm.zh_lower.is_empty() {
+                if sm.zh_lower == q_lower {
                     score = score.max(10_000);
-                } else if zh_lower.starts_with(&q_lower) {
-                    let len_penalty = (zh_lower.chars().count() as i64).min(60);
+                } else if sm.zh_lower.starts_with(&q_lower) {
+                    let len_penalty = sm.zh_char_len.min(60);
                     score = score.max(7_000 - len_penalty * 10);
-                } else if zh_lower.contains(&q_lower) {
-                    let len_penalty = (zh_lower.chars().count() as i64).min(80);
+                } else if sm.zh_lower.contains(&q_lower) {
+                    let len_penalty = sm.zh_char_len.min(80);
                     score = score.max(5_000 - len_penalty * 10);
-                } else if q_compact.chars().count() >= 2 {
-                    let zh_compact: String =
-                        zh_lower.chars().filter(|c| !c.is_whitespace()).collect();
-                    if zh_compact.contains(&q_compact) {
-                        score = score.max(4_200);
-                    }
+                } else if check_compact && sm.zh_compact.contains(&q_compact) {
+                    score = score.max(4_200);
                 }
             }
 
-            if !abbr_lower.is_empty() {
-                let exact_abbr = abbr_lower == q_lower
-                    || abbr_lower
+            if !sm.abbr_lower.is_empty() {
+                let exact_abbr = sm.abbr_lower == q_lower
+                    || sm
+                        .abbr_lower
                         .split([';', '/', '|', '、', ','])
                         .map(str::trim)
                         .any(|part| !part.is_empty() && part == q_lower);
                 if exact_abbr {
                     score = score.max(9_800);
-                } else if abbr_lower.starts_with(&q_lower) && q_lower.len() >= 2 {
+                } else if sm.abbr_lower.starts_with(&q_lower) && q_lower.len() >= 2 {
                     score = score.max(6_500);
                 }
             }
 
-            if !en_lower.is_empty() {
-                if en_lower == q_lower {
+            if !sm.en_lower.is_empty() {
+                if sm.en_lower == q_lower {
                     score = score.max(9_200);
-                } else if en_lower.starts_with(&q_lower) && q_lower.len() >= 3 {
+                } else if sm.en_lower.starts_with(&q_lower) && q_lower.len() >= 3 {
                     score = score.max(6_000);
-                } else if en_lower.contains(&q_lower) && q_lower.len() >= 3 {
+                } else if sm.en_lower.contains(&q_lower) && q_lower.len() >= 3 {
                     score = score.max(3_500);
                 }
             }
@@ -309,9 +351,34 @@ impl McmodDictionary {
 
     pub fn find_by_mod_id(&self, mod_id: &str) -> Option<&McmodEntry> {
         let lower = mod_id.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return None;
+        }
         self.mods
             .by_mod_id
             .get(&lower)
+            .and_then(|&idx| self.mods.entries.get(idx))
+    }
+
+    /// O(1) exact normalized lookup against `en_name`, `zh_name`, `modrinth_slug`, and `curseforge_slug`
+    /// for locally patched or Chinese-translated modpack overrides whose binary hashes changed.
+    pub fn find_by_exact_name(&self, raw_name: &str) -> Option<&McmodEntry> {
+        let slug_lower = raw_name.trim().to_ascii_lowercase();
+        if let Some(&idx) = self
+            .mods
+            .by_modrinth_slug
+            .get(&slug_lower)
+            .or_else(|| self.mods.by_curseforge_slug.get(&slug_lower))
+        {
+            return self.mods.entries.get(idx);
+        }
+        let norm = normalize_compact_key(raw_name);
+        if norm.chars().count() < 2 || (!contains_cjk(&norm) && norm.len() < 3) {
+            return None;
+        }
+        self.mods
+            .by_compact_name
+            .get(&norm)
             .and_then(|&idx| self.mods.entries.get(idx))
     }
 
@@ -453,6 +520,14 @@ pub fn contains_cjk(s: &str) -> bool {
             0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF | 0x3040..=0x30FF | 0xAC00..=0xD7AF
         )
     })
+}
+
+fn normalize_compact_key(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// For mixed CJK+ASCII queries on ResourcePacks/ShaderPacks (where the MCMOD mod dictionary

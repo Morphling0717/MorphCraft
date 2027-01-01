@@ -1,6 +1,8 @@
 pub mod cli;
 pub mod commands;
 pub mod logging;
+pub mod prewarm_coordinator;
+pub mod prewarm_pipeline;
 pub mod single_instance;
 pub mod state;
 pub mod task_bus;
@@ -17,6 +19,7 @@ use core_types::{
 };
 #[cfg(any(debug_assertions, test))]
 use specta_typescript::Typescript;
+use tauri::Manager;
 use tauri_specta::{Builder, collect_commands};
 use tracing::info;
 
@@ -29,11 +32,16 @@ use crate::state::AppState;
 
 pub fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new().commands(collect_commands![
-        // System, preferences, theme, external URL, input guard & CLI
+        // Zero-loading cold-boot snapshot & staggered smart prewarm coordinator
+        prewarm_coordinator::get_boot_snapshot_cmd,
+        prewarm_coordinator::peek_tier2_prewarm_bundle_cmd,
+        prewarm_coordinator::notify_intro_completed_cmd,
+        prewarm_coordinator::warm_station_intent_cmd,
+        // System, preferences, mirror source, directories, external URL, input guard & CLI
         commands::system::get_system_diagnostics,
         commands::system::set_ui_preferences,
-        commands::system::get_ui_theme_preset_cmd,
-        commands::system::set_ui_theme_preset_cmd,
+        commands::system::set_mirror_preference_cmd,
+        commands::system::open_app_directory_cmd,
         commands::system::get_network_pool_health,
         commands::system::check_app_update,
         commands::system::open_external_url,
@@ -74,6 +82,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::instances::delete_instance,
         commands::instances::update_instance_settings,
         commands::instances::update_instance_geek_settings_cmd,
+        commands::instances::save_instance_all_settings_cmd,
         commands::instances::open_instance_folder,
         commands::instances::create_instance_desktop_shortcut_cmd,
         commands::instances::install_recommended_ime_mod_cmd,
@@ -88,6 +97,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::loaders::install_local_loader_jar,
         // Component stack & L3 custom patch / LWJGL switcher
         commands::components::get_instance_components,
+        commands::components::get_component_default_patch_cmd,
         commands::components::attach_or_update_component,
         commands::components::remove_instance_component,
         commands::components::update_component_custom_patch,
@@ -108,11 +118,16 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::storage::delete_instance_snapshot_cmd,
         commands::storage::get_cas_storage_stats_cmd,
         commands::storage::run_cas_garbage_collection_cmd,
+        commands::storage::backfill_instance_icons_cmd,
         // 4-in-1 Chinese Mod Platform, 5-format Modpacks & 3-way lossless updater
+        commands::modplatform::peek_cached_modplatform_search_cmd,
         commands::modplatform::search_modplatform_cmd,
         commands::modplatform::get_platform_project_versions_cmd,
+        commands::modplatform::inspect_project_for_instance_cmd,
         commands::modplatform::preview_resource_install_cmd,
         commands::modplatform::install_platform_resource_cmd,
+        commands::modplatform::preview_batch_resource_install_cmd,
+        commands::modplatform::install_batch_platform_resources_cmd,
         commands::modplatform::set_instance_file_lock_cmd,
         commands::modplatform::inspect_local_modpack_cmd,
         commands::modplatform::install_modpack_as_instance_cmd,
@@ -132,6 +147,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::diagnostics::execute_crash_fix_action_cmd,
         commands::diagnostics::list_instance_log_files_cmd,
         commands::diagnostics::read_instance_historical_log_cmd,
+        commands::diagnostics::tail_instance_latest_log_cmd,
         commands::diagnostics::preview_redacted_log_cmd,
         commands::diagnostics::upload_redacted_log_mclogs_cmd,
         commands::diagnostics::export_diagnostic_bundle_cmd,
@@ -152,13 +168,18 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         commands::multiplayer::preview_p2p_environment_sync_cmd,
         commands::multiplayer::execute_p2p_environment_sync_cmd,
         commands::multiplayer::launch_instance_into_p2p_room_cmd,
+        commands::multiplayer::sniff_clipboard_p2p_room_code_cmd,
         // Native Minecraft block textures, instance screenshots/world icons & 3D skin avatars
         commands::visuals::get_visual_bootstrap_status_cmd,
         commands::visuals::run_visual_bootstrap_cmd,
         commands::visuals::get_mc_native_textures_cmd,
         commands::visuals::list_instances_visual_media_cmd,
         commands::visuals::get_account_skin_avatar_cmd,
+        commands::visuals::list_account_skin_avatars_cmd,
         commands::visuals::set_account_local_skin_cmd,
+        commands::visuals::update_account_local_skin_cmd,
+        commands::visuals::refresh_account_skin_cmd,
+        commands::visuals::preview_yggdrasil_profile_skin_cmd,
     ])
 }
 
@@ -172,6 +193,9 @@ pub fn run() {
         .expect("Failed to export TypeScript bindings via tauri-specta");
 
     let paths = ResolvedAppPaths::resolve_current().expect("Failed to resolve MorphCraft paths");
+    core_installer::set_installer_catalog_cache_dir(
+        paths.store_dir.join("caches").join("manifests"),
+    );
     let safety_report = EnvironmentSafetyGuard::inspect(&paths.exe_dir, &paths.canonical_data_dir);
 
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
@@ -221,6 +245,7 @@ pub fn run() {
     info!(
         mode = ?paths.mode,
         data_dir = %paths.canonical_data_dir.display(),
+        lock_fingerprint = %single_instance_guard.lock_fingerprint,
         safety_ok = safety_report.safe_to_proceed,
         headless = is_headless_primary,
         "MorphCraft kernel initialized"
@@ -232,12 +257,14 @@ pub fn run() {
     ))
     .expect("Failed to initialize SQLite database");
 
-    let net = NetClient::new(
-        &paths.bootstrap_config.network_proxy,
-        MirrorPreference::SmartDomestic,
-        24,
-    )
-    .expect("Failed to initialize NetClient");
+    let saved_mirror_pref =
+        tauri::async_runtime::block_on(db.get_setting::<MirrorPreference>("net.mirror_preference"))
+            .ok()
+            .flatten()
+            .unwrap_or(MirrorPreference::SmartDomestic);
+
+    let net = NetClient::new(&paths.bootstrap_config.network_proxy, saved_mirror_pref, 24)
+        .expect("Failed to initialize NetClient");
 
     let vault = CredentialVault::new(paths.mode, paths.canonical_data_dir.clone());
     let mut secrets = AppSecrets::new();
@@ -267,13 +294,6 @@ pub fn run() {
         single_instance_guard,
         log_guard,
     );
-    let cleaned_p2p = app_state.p2p.cleanup_stale_orphaned_daemons();
-    if cleaned_p2p > 0 {
-        info!(
-            cleaned_p2p,
-            "Cleaned orphaned EasyTier daemon from previous exit"
-        );
-    }
     *state_slot.lock() = Some(Arc::downgrade(&app_state));
     let state_slot_for_exit = state_slot.clone();
     let app_handle_slot_for_exit = app_handle_slot.clone();
@@ -289,8 +309,23 @@ pub fn run() {
     }
 
     tauri::Builder::default()
-        .register_uri_scheme_protocol("mcmedia", move |_ctx, request| {
-            visual_assets::media_protocol::handle_mcmedia_request(&app_state_for_media, request)
+        .register_asynchronous_uri_scheme_protocol("mcmedia", move |_ctx, request, responder| {
+            if let Some(ram_hit) = visual_assets::media_protocol::try_handle_mcmedia_ram_hit(
+                &app_state_for_media,
+                &request,
+            ) {
+                responder.respond(ram_hit);
+                return;
+            }
+            let st = app_state_for_media.clone();
+            tauri::async_runtime::spawn(async move {
+                let resp = tokio::task::spawn_blocking(move || {
+                    visual_assets::media_protocol::handle_mcmedia_request(&st, request)
+                })
+                .await
+                .unwrap_or_else(|_| visual_assets::media_protocol::internal_error_media_response());
+                responder.respond(resp);
+            });
         })
         .plugin(updater_builder.build())
         .manage(app_state)
@@ -303,6 +338,11 @@ pub fn run() {
             if !is_headless_primary {
                 reveal_main_window(&handle);
             }
+            prewarm_coordinator::spawn_background_runtime_bridges(
+                handle.clone(),
+                app_state_for_setup.clone(),
+                is_headless_primary,
+            );
 
             if startup_cli.launch.is_some()
                 || startup_cli.show.is_some()
@@ -336,9 +376,15 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building MorphCraft application")
-        .run(move |_app_handle, event| {
+        .run(move |app_handle, event| {
             if let tauri::RunEvent::Exit = event {
                 p2p_for_exit.shutdown_blocking();
+                if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
+                    drop(st.log_guard.lock().take());
+                } else if let Some(st) = state_slot_for_exit.lock().as_ref().and_then(Weak::upgrade)
+                {
+                    drop(st.log_guard.lock().take());
+                }
                 *state_slot_for_exit.lock() = None;
                 *app_handle_slot_for_exit.lock() = None;
                 let _ = std::fs::remove_file(&ipc_file_for_exit);
@@ -389,6 +435,7 @@ mod tests {
         assert!(content.contains("getCasStorageStatsCmd"));
         assert!(content.contains("runCasGarbageCollectionCmd"));
         assert!(content.contains("cancelPendingMutationCmd"));
+        assert!(content.contains("peekCachedModplatformSearchCmd"));
         assert!(content.contains("searchModplatformCmd"));
         assert!(content.contains("previewResourceInstallCmd"));
         assert!(content.contains("installPlatformResourceCmd"));
@@ -410,7 +457,8 @@ mod tests {
         assert!(content.contains("createInstanceDesktopShortcutCmd"));
         assert!(content.contains("getInputGuardStatusCmd"));
         assert!(content.contains("installRecommendedImeModCmd"));
-        assert!(content.contains("setUiThemePresetCmd"));
+        assert!(content.contains("setMirrorPreferenceCmd"));
+        assert!(content.contains("openAppDirectoryCmd"));
         assert!(content.contains("getP2pRuntimeStatusCmd"));
         assert!(content.contains("createP2pHostRoomCmd"));
         assert!(content.contains("joinP2pRoomCmd"));

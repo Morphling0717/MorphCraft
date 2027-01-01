@@ -1,0 +1,89 @@
+/* Authentic Vanilla Minecraft Survival Inventory (inventory.png) & Anvil Name Slot (anvil.png)
+   Palette for the Player Wardrobe & Account Stage */
+
+/* Official inventory.png Top-Left Recessed #000000 Character Window */
+.mc-inv-black-box {
+  position: relative;
+  border-radius: 0;
+  background-color: #000000;
+  border: 2px solid #373737;
+  box-shadow:
+    inset 2px 2px 0 0 #0a0a0a,
+    1px 1px 0 0 #ffffff,
+    2px 2px 0 0 #ffffff;
+  transition:
+    border-color 90ms ease,
+    box-shadow 90ms ease;
+}
+
+.mc-inv-black-box.is-drop-ready {
+  border-color: #55ff55;
+  box-shadow:
+    inset 0 0 0 2px #3c8527,
+    0 0 0 2px #000000;
+}
+
+/* Official anvil.png Dark Brown-Charcoal Name Tag Text Field */
+.mc-anvil-input {
+  border-radius: 0;
+  background-color: #211c18;
+  color: #ffffff;
+  border: 2px solid #0e0b09;
+  box-shadow:
+    inset 2px 2px 0 0 #120e0c,
+    1px 1px 0 0 #ffffff;
+  text-shadow: 1px 1px 0 #14100d;
+}
+
+.mc-anvil-input:focus {
+  outline: none;
+  border-color: #3c8527;
+  background-color: #29221d;
+}
+
+.mc-anvil-input::placeholder {
+  color: #9e9387;
+  text-shadow: none;
+}
+
+/* Saved Account Inventory Slot Strip (#B8B8B8 raised slot inside #8B8B8B well) */
+.mc-account-slot-row {
+  position: relative;
+  border-radius: 0;
+  background-color: #bcbcbc;
+  color: #1f1f1f;
+  border: 2px solid #373737;
+  box-shadow:
+    inset 2px 2px 0 0 #e8e8e8,
+    inset -2px -2px 0 0 #7a7a7a;
+  transition:
+    background-color 75ms ease,
+    border-color 75ms ease;
+}
+
+.mc-account-slot-row:hover {
+  background-color: #c7cde8;
+  border-color: #1f2438;
+  box-shadow:
+    inset 2px 2px 0 0 #e7ebff,
+    inset -2px -2px 0 0 #7b84ad;
+}
+
+.mc-account-slot-row.is-equipped {
+  background-color: #b4cfa8;
+  border-color: #1d4d13;
+  box-shadow:
+    inset 2px 2px 0 0 #dff2d5,
+    inset -2px -2px 0 0 #6f9462;
+}
+
+/* Microsoft Device Code Black Verification Plaque */
+.mc-ms-code-plaque {
+  border-radius: 0;
+  background-color: #0d0f12;
+  color: #ffffff;
+  border: 2px solid #000000;
+  box-shadow:
+    inset 2px 2px 0 0 #262626,
+    1px 1px 0 0 #ffffff;
+}

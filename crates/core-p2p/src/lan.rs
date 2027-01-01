@@ -117,6 +117,41 @@ pub fn discover_local_ipv4_interfaces() -> Vec<Ipv4Addr> {
     out
 }
 
+/// Discovers active local IPv6 addresses across NICs (`::1` + outbound interface IPs).
+pub fn discover_local_ipv6_interfaces() -> HashSet<Ipv6Addr> {
+    let mut set = HashSet::new();
+    set.insert(Ipv6Addr::LOCALHOST);
+    for target in ["[2400:3200::1]:53", "[2606:4700:4700::1111]:53"] {
+        if let Ok(sock) = std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))
+            && sock.connect(target).is_ok()
+            && let Ok(SocketAddr::V6(local)) = sock.local_addr()
+        {
+            let ip = *local.ip();
+            if !ip.is_unspecified() {
+                set.insert(ip);
+            }
+        }
+    }
+    set
+}
+
+fn is_local_host_source_ip(
+    src_ip: IpAddr,
+    local_v4s: &HashSet<Ipv4Addr>,
+    local_v6s: &HashSet<Ipv6Addr>,
+) -> bool {
+    match src_ip {
+        IpAddr::V4(v4) => v4.is_loopback() || local_v4s.contains(&v4),
+        IpAddr::V6(v6) => {
+            if let Some(mapped_v4) = v6.to_ipv4_mapped() {
+                mapped_v4.is_loopback() || local_v4s.contains(&mapped_v4)
+            } else {
+                v6.is_loopback() || local_v6s.contains(&v6)
+            }
+        }
+    }
+}
+
 fn bind_multicast_receiver_v4() -> std::io::Result<UdpSocket> {
     let socket = Socket::new(Domain::IPV4, SocketType::DGRAM, Some(Protocol::UDP))?;
     socket.set_reuse_address(true)?;
@@ -193,6 +228,11 @@ pub fn spawn_lan_detector(
             return;
         }
 
+        let mut local_v4s: HashSet<Ipv4Addr> =
+            discover_local_ipv4_interfaces().into_iter().collect();
+        let mut local_v6s: HashSet<Ipv6Addr> = discover_local_ipv6_interfaces();
+        let mut last_nic_refresh = Instant::now();
+
         let mut seen_worlds: HashMap<u16, (DetectedLanWorld, Instant)> = HashMap::new();
         let mut buf_v4 = [0u8; 2048];
         let mut buf_v6 = [0u8; 2048];
@@ -216,6 +256,11 @@ pub fn spawn_lan_detector(
                 _ = cancel.cancelled() => break,
                 _ = prune_tick.tick() => {
                     let now = Instant::now();
+                    if now.saturating_duration_since(last_nic_refresh) >= Duration::from_secs(10) {
+                        local_v4s = discover_local_ipv4_interfaces().into_iter().collect();
+                        local_v6s = discover_local_ipv6_interfaces();
+                        last_nic_refresh = now;
+                    }
                     seen_worlds.retain(|_, (_, ts)| now.saturating_duration_since(*ts) <= LAN_WORLD_TTL);
                     update_watch(&seen_worlds, &tx);
                 }
@@ -225,7 +270,9 @@ pub fn spawn_lan_detector(
                         None => std::future::pending().await,
                     }
                 } => {
-                    if let Ok((len, _src)) = res {
+                    if let Ok((len, src)) = res
+                        && is_local_host_source_ip(src.ip(), &local_v4s, &local_v6s)
+                    {
                         let text = String::from_utf8_lossy(&buf_v4[..len]);
                         if let Some(world) = filter_detected_lan_beacon(&text, &active_proxy_ports) {
                             seen_worlds.insert(world.port, (world, Instant::now()));
@@ -239,7 +286,9 @@ pub fn spawn_lan_detector(
                         None => std::future::pending().await,
                     }
                 } => {
-                    if let Ok((len, _src)) = res {
+                    if let Ok((len, src)) = res
+                        && is_local_host_source_ip(src.ip(), &local_v4s, &local_v6s)
+                    {
                         let text = String::from_utf8_lossy(&buf_v6[..len]);
                         if let Some(world) = filter_detected_lan_beacon(&text, &active_proxy_ports) {
                             seen_worlds.insert(world.port, (world, Instant::now()));
@@ -329,19 +378,31 @@ impl GuestLanProxy {
             }
         });
 
-        // 2. 1.5s local LAN multicast beacon injector (IPv4 + best-effort IPv6)
+        // 2. 1.5s local-only LAN multicast beacon injector (`TTL=0` + `loop=true` so synthetic
+        //    Guest beacons NEVER leak out onto the physical LAN switch or cross-trigger other PCs!)
         let beacon_cancel = cancel.clone();
         let beacon_packet = format_lan_beacon(&beacon_motd, local_port).into_bytes();
         tokio::spawn(async move {
             let mut senders_v4 = Vec::new();
             for iface in discover_local_ipv4_interfaces() {
                 if let Ok(sock) = UdpSocket::bind((iface, 0)).await {
-                    let _ = sock.set_multicast_ttl_v4(4);
+                    let _ = sock.set_multicast_ttl_v4(0);
                     let _ = sock.set_multicast_loop_v4(true);
                     senders_v4.push(sock);
                 }
             }
-            let sender_v6 = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).await.ok();
+            let sender_v6 = Socket::new(Domain::IPV6, SocketType::DGRAM, Some(Protocol::UDP))
+                .ok()
+                .and_then(|s| {
+                    let _ = s.set_only_v6(true);
+                    let _ = s.set_multicast_hops_v6(0);
+                    let _ = s.set_multicast_loop_v6(true);
+                    let bind_addr = SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, 0, 0, 0);
+                    s.bind(&bind_addr.into()).ok()?;
+                    s.set_nonblocking(true).ok()?;
+                    let std_sock: std::net::UdpSocket = s.into();
+                    UdpSocket::from_std(std_sock).ok()
+                });
             let dst_v4 = SocketAddr::new(IpAddr::V4(MC_LAN_MULTICAST_V4), MC_LAN_PORT);
             let dst_v6 = SocketAddr::new(IpAddr::V6(MC_LAN_MULTICAST_V6), MC_LAN_PORT);
 

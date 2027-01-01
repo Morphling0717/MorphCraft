@@ -24,7 +24,7 @@ impl Database {
              FROM java_runtimes_cache
              ORDER BY is_managed DESC, major_version DESC, executable_path ASC",
         )
-        .fetch_all(self.pool())
+        .fetch_all(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 

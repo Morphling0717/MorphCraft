@@ -42,6 +42,7 @@ flate2.workspace = true
 fs4.workspace = true
 hex.workspace = true
 parking_lot.workspace = true
+png.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

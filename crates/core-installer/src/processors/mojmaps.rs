@@ -1,11 +1,12 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::Arc;
 
 use core_net::{DownloadRequest, NetClient};
 use core_types::{AppResult, TaskNode};
 use tracing::info;
 
+use crate::processors::profile_io::validate_processor_output_path;
 use crate::version_json::VersionJson;
 
 /// Parses `--key value` options from a Forge / NeoForge processor `args` slice.
@@ -30,14 +31,13 @@ pub fn parse_processor_options(args: &[String]) -> HashMap<String, String> {
 /// `downloads.client_mappings` directly through `core-net` (BMCLAPI accelerated + official SHA-1 verified)
 /// instead of letting `InstallerTools` connect directly to overseas Mojang servers!
 ///
-/// Fixes XMCL's dead-code `.original.tsrg` bug by writing directly to `--output` (SrgUtils
-/// `IMappingFile.load()` auto-detects ProGuard format from line content regardless of extension;
-/// when `--sanitize` is explicitly requested by newer InstallerTools, falls back cleanly to letting
-/// InstallerTools run with the pre-cached or standard path).
+/// Enforces lexical path normalization and `store_dir` containment before creating directories
+/// or writing the mapping file.
 pub async fn try_handle_download_mojmaps(
     net: &NetClient,
     vanilla_version: &VersionJson,
     resolved_args: &[String],
+    store_dir: &Path,
     task_node: Option<&Arc<TaskNode>>,
 ) -> AppResult<bool> {
     let opts = parse_processor_options(resolved_args);
@@ -56,6 +56,9 @@ pub async fn try_handle_download_mojmaps(
     let Some(output_str) = opts.get("output").filter(|s| !s.trim().is_empty()) else {
         return Ok(false);
     };
+    let output_path =
+        validate_processor_output_path(Path::new(output_str), store_dir, None, false)?;
+
     let Some(mappings) = vanilla_version
         .downloads
         .as_ref()
@@ -64,7 +67,6 @@ pub async fn try_handle_download_mojmaps(
         return Ok(false);
     };
 
-    let output_path = PathBuf::from(output_str);
     if let Some(parent) = output_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

@@ -6,19 +6,19 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   commands,
   type CrashDiagnosisReport_Serialize,
+  type InstanceDto_Serialize,
+  type McBlockTextureDto,
   type P2pRoomStateDto_Serialize,
   type PendingCliActionDto,
   type TaskBusFrame_Serialize,
   type UiErrorPayload_Serialize,
 } from "../bindings";
 import type { ModpackDeployModalInit } from "../components/ModpackDeployModal";
+import { useCampStore } from "../stores/campStore";
 import { useTaskStore } from "../stores/taskStore";
-import {
-  normalizeCommandError,
-  normalizeThemePreset,
-  useUiStore,
-} from "../stores/uiStore";
+import { normalizeCommandError, useUiStore } from "../stores/uiStore";
 import { createSubscriptionId } from "../utils/formatters";
+import { useDownloadCatalogPrewarm } from "./useDownloadCatalogPrewarm";
 
 export type NavTab = "launchpad" | "marketplace" | "multiplayer" | "accounts" | "settings";
 
@@ -50,6 +50,11 @@ let pendingCliActionConsumed = false;
 
 interface Params {
   geekMode: boolean;
+  stageVisualsReady: boolean;
+  selectedInstance: InstanceDto_Serialize | null;
+  texturesSourceLabel?: string;
+  blockTextures?: readonly McBlockTextureDto[];
+  fallbackItemTextures?: readonly McBlockTextureDto[];
   onSelectInstance: (instanceId: string) => void;
   onNavigate: (tab: NavTab) => void;
   onOpenModpackModal: (init: ModpackDeployModalInit) => void;
@@ -57,18 +62,81 @@ interface Params {
 
 export function useAppSubscriptions({
   geekMode,
+  stageVisualsReady,
+  selectedInstance,
+  texturesSourceLabel,
+  blockTextures,
+  fallbackItemTextures,
   onSelectInstance,
   onNavigate,
   onOpenModpackModal,
 }: Params): P2pRoomStateDto_Serialize {
   const queryClient = useQueryClient();
-  const setThemePreset = useUiStore((s) => s.setThemePreset);
+  const setFallbackItemIcons = useCampStore((s) => s.setFallbackItemIcons);
+  const setBlockTextures = useCampStore((s) => s.setBlockTextures);
   const setActiveCrashReport = useUiStore((s) => s.setActiveCrashReport);
   const showError = useUiStore((s) => s.showError);
   const applyFrame = useTaskStore((s) => s.applyFrame);
 
+  useDownloadCatalogPrewarm({
+    enabled: stageVisualsReady,
+    selectedInstance,
+  });
+
   const [p2pRoomState, setP2pRoomState] =
     useState<P2pRoomStateDto_Serialize>(INITIAL_P2P_ROOM_STATE);
+
+  // Sync official Mojang item & block textures into store for 0ms native icon rendering
+  useEffect(() => {
+    if (fallbackItemTextures && fallbackItemTextures.length > 0) {
+      setFallbackItemIcons(fallbackItemTextures);
+    }
+  }, [fallbackItemTextures, setFallbackItemIcons]);
+
+  useEffect(() => {
+    if (blockTextures && blockTextures.length > 0) {
+      setBlockTextures(blockTextures, texturesSourceLabel);
+    }
+  }, [blockTextures, setBlockTextures, texturesSourceLabel]);
+
+  // Listen for background official_items_v6.dat seal completion on upgrade/cold boot
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void listen("morphcraft://visual-assets-updated", () => {
+      if (!active) return;
+      void queryClient.invalidateQueries({ queryKey: ["mc-native-textures"] });
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [queryClient]);
+
+  // Listen for silent startup/background icon pre-warm completions and refresh open UI seamlessly
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void listen<string>("morphcraft://instance-icons-updated", (ev) => {
+      if (!active) return;
+      void queryClient.invalidateQueries({
+        queryKey: ["instance-content", ev.payload],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["instances-visual-media"],
+      });
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [queryClient]);
 
   // Global P2P room state stream keyed by unique subscriptionId
   useEffect(() => {
@@ -84,14 +152,6 @@ export function useAppSubscriptions({
       void commands.unsubscribeP2pRoomStateCmd(subscriptionId).catch(() => {});
     };
   }, []);
-
-  // Hydrate persisted theme accent preset on startup
-  useEffect(() => {
-    void commands
-      .getUiThemePresetCmd()
-      .then((preset) => setThemePreset(normalizeThemePreset(preset)))
-      .catch(() => {});
-  }, [setThemePreset]);
 
   // Global real-time crash diagnosis report subscription keyed by unique subscriptionId
   useEffect(() => {

@@ -75,7 +75,7 @@ pub static CRASH_RULE_BANK: LazyLock<CompiledRuleBank> = LazyLock::new(|| {
             CrashDomain::JavaRuntime,
             97,
             &[],
-            r"Open ?J9 is (?:not supported|incompatible)|java\.lang\.J9VMInternals|(?:Unrecognized|Improperly specified) VM option '(?P<bad_flag>[^']+)'",
+            r"Open ?J9 is (?:not supported|incompatible)|java\.lang\.J9VMInternals|Multiple garbage collectors selected|(?:Unrecognized|Improperly specified) VM option '(?P<bad_flag>[^']+)'",
         ),
         // ================= Domain B: Mod Dependencies & Conflicts (9 clusters) =================
         (

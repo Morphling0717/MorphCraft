@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpCircle, Download, FileArchive, Loader2, X } from "lucide-react";
+import { Loader2, X } from "lucide-react";
 
 import {
   commands,
@@ -14,6 +14,7 @@ import {
 } from "../bindings";
 import { useTaskStore } from "../stores/taskStore";
 import { normalizeCommandError, useModalEscape, useUiStore } from "../stores/uiStore";
+import { McSpriteIcon } from "./mc-icons/McSpriteIcon";
 import { ModpackInstallPanel } from "./modpack/ModpackInstallPanel";
 import { ModpackActiveTaskBar } from "./modpack/ModpackSharedWidgets";
 import { ModpackUpdatePanel } from "./modpack/ModpackUpdatePanel";
@@ -83,9 +84,7 @@ export function ModpackDeployModal({
   const [previewing, setPreviewing] = useState(false);
 
   const [busy, setBusy] = useState(false);
-  const [installResult, setInstallResult] = useState<InstallModpackResultDto_Serialize | null>(
-    null,
-  );
+  const [installResult, setInstallResult] = useState<InstallModpackResultDto_Serialize | null>(null);
   const [updateResult, setUpdateResult] = useState<ModpackUpdateResultDto_Serialize | null>(null);
 
   const targetInstance =
@@ -100,24 +99,21 @@ export function ModpackDeployModal({
       init.kind === "installOnline" ? init.project.platform : null,
       init.kind === "installOnline" ? init.project.projectId : null,
     ],
-    queryFn: () => {
-      if (init.kind !== "installOnline") return Promise.resolve([]);
-      return commands.getPlatformProjectVersionsCmd(
-        init.project.platform,
-        init.project.projectId,
-        null,
-        null,
-      );
-    },
+    queryFn: () =>
+      init.kind !== "installOnline"
+        ? Promise.resolve([])
+        : commands.getPlatformProjectVersionsCmd(
+            init.project.platform,
+            init.project.projectId,
+            null,
+            null,
+          ),
     enabled: init.kind === "installOnline",
   });
 
   useEffect(() => {
-    const list = onlineVersionsQuery.data;
-    if (list && list.length > 0 && !selectedVersionId) {
-      const first = list[0];
-      if (first) setSelectedVersionId(first.versionId);
-    }
+    const first = onlineVersionsQuery.data?.[0];
+    if (first && !selectedVersionId) setSelectedVersionId(first.versionId);
   }, [onlineVersionsQuery.data, selectedVersionId]);
 
   const updateCheckQuery = useQuery({
@@ -175,11 +171,8 @@ export function ModpackDeployModal({
 
   useEffect(() => {
     if (!droppedArchiveEvent || busy) return;
-    if (mode === "update") {
-      setUpdateSourceTab("local");
-    } else {
-      setInstallSourceMode("local");
-    }
+    if (mode === "update") setUpdateSourceTab("local");
+    else setInstallSourceMode("local");
     setInstallResult(null);
     setUpdateResult(null);
     void handleInspectLocal(droppedArchiveEvent.path);
@@ -207,8 +200,7 @@ export function ModpackDeployModal({
   const buildUpdateSource = (): InstallModpackSource | null => {
     if (updateSourceTab === "local") {
       const clean = localPath.trim().replace(/^"(.*)"$/, "$1");
-      if (!clean) return null;
-      return { kind: "localArchive", archivePath: clean };
+      return clean ? { kind: "localArchive", archivePath: clean } : null;
     }
     const meta = updateCheckQuery.data?.meta ?? targetInstance?.modpackMeta;
     if (meta?.platform && meta.projectId && selectedUpdateVersionId) {
@@ -247,6 +239,17 @@ export function ModpackDeployModal({
 
   const isOnlineInstall = installSourceMode === "online" && init.kind === "installOnline";
 
+  const invalidateCommonCaches = async (extraKeys: ReadonlyArray<readonly unknown[]> = []) => {
+    const keys: ReadonlyArray<readonly unknown[]> = [
+      ["instances"],
+      ["cas-storage-stats"],
+      ["java-runtimes"],
+      ["modplatform-search"],
+      ...extraKeys,
+    ];
+    await Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey })));
+  };
+
   const handleInstallModpack = async () => {
     let source: InstallModpackSource;
     if (isOnlineInstall) {
@@ -275,16 +278,9 @@ export function ModpackDeployModal({
         autoPrepareRuntime,
       });
       setInstallResult(res);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["instances"] }),
-        queryClient.invalidateQueries({ queryKey: ["cas-storage-stats"] }),
-        queryClient.invalidateQueries({ queryKey: ["java-runtimes"] }),
-        queryClient.invalidateQueries({ queryKey: ["modplatform-search"] }),
-      ]);
+      await invalidateCommonCaches();
       onDeployedInstance(res.instanceId);
-      if (res.blockedSessionId) {
-        onOpenBlockedSession(res.blockedSessionId);
-      }
+      if (res.blockedSessionId) onOpenBlockedSession(res.blockedSessionId);
     } catch (err) {
       showError(normalizeCommandError(err));
     } finally {
@@ -308,21 +304,13 @@ export function ModpackDeployModal({
         autoPrepareRuntime,
       });
       setUpdateResult(res);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["instances"] }),
-        queryClient.invalidateQueries({ queryKey: ["instance-content", targetInstance.id] }),
-        queryClient.invalidateQueries({ queryKey: ["instance-components", targetInstance.id] }),
-        queryClient.invalidateQueries({ queryKey: ["instance-snapshots", targetInstance.id] }),
-        queryClient.invalidateQueries({
-          queryKey: ["instance-modpack-updates", targetInstance.id],
-        }),
-        queryClient.invalidateQueries({ queryKey: ["cas-storage-stats"] }),
-        queryClient.invalidateQueries({ queryKey: ["java-runtimes"] }),
-        queryClient.invalidateQueries({ queryKey: ["modplatform-search"] }),
+      await invalidateCommonCaches([
+        ["instance-content", targetInstance.id],
+        ["instance-components", targetInstance.id],
+        ["instance-snapshots", targetInstance.id],
+        ["instance-modpack-updates", targetInstance.id],
       ]);
-      if (res.blockedSessionId) {
-        onOpenBlockedSession(res.blockedSessionId);
-      }
+      if (res.blockedSessionId) onOpenBlockedSession(res.blockedSessionId);
     } catch (err) {
       showError(normalizeCommandError(err));
     } finally {
@@ -331,22 +319,19 @@ export function ModpackDeployModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+    <section
+      className="mc-chest-stage mc-pixel-scope z-[60]"
       role="dialog"
       aria-modal="true"
+      aria-label={mode === "install" ? "导入整合包" : "更新整合包"}
     >
-      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-slate-800 bg-slate-900 shadow-2xl">
-        <div className="flex items-center justify-between gap-3 border-b border-slate-800 px-6 py-4">
+      <div className="mc-chest-frame">
+        <header className="mc-chest-header flex items-center justify-between gap-3 px-4 py-2.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
-              {mode === "install" ? (
-                <FileArchive className="h-5 w-5" />
-              ) : (
-                <ArrowUpCircle className="h-5 w-5" />
-              )}
+            <div className="mc-face-slot flex h-9 w-9 shrink-0 items-center justify-center">
+              <McSpriteIcon name={mode === "install" ? "chest" : "emerald"} size={20} />
             </div>
-            <h2 className="text-base font-bold text-white">
+            <h2 className="text-sm font-black text-[#1a1a1a]">
               {mode === "install" ? "导入整合包" : "更新整合包"}
             </h2>
           </div>
@@ -356,17 +341,17 @@ export function ModpackDeployModal({
             disabled={busy}
             onClick={onClose}
             aria-label="关闭"
-            className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-40"
+            className="mc-chest-btn flex h-7 w-7 items-center justify-center"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" />
           </button>
-        </div>
+        </header>
 
         {init.kind === "installLocal" &&
           allInstances.length > 0 &&
           !installResult &&
           !updateResult && (
-            <div className="flex items-center gap-2 border-b border-slate-800/80 bg-slate-950/60 px-6 py-2.5 text-xs">
+            <div className="flex items-center gap-2 border-b-2 border-[#555555] bg-[#b4b4b4] px-4 py-2 text-xs shadow-[0_2px_0_0_#ffffff]">
               <button
                 type="button"
                 disabled={busy}
@@ -374,11 +359,7 @@ export function ModpackDeployModal({
                   setMode("install");
                   setPreviewPlan(null);
                 }}
-                className={`rounded-xl px-3.5 py-1.5 font-semibold transition ${
-                  mode === "install"
-                    ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
+                className={`mc-chest-chip px-3 py-1 font-extrabold ${mode === "install" ? "is-active" : ""}`}
               >
                 安装为新版本
               </button>
@@ -390,18 +371,14 @@ export function ModpackDeployModal({
                   setUpdateSourceTab("local");
                   setPreviewPlan(null);
                 }}
-                className={`rounded-xl px-3.5 py-1.5 font-semibold transition ${
-                  mode === "update"
-                    ? "bg-cyan-500/20 text-cyan-200 ring-1 ring-cyan-500/40"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
+                className={`mc-chest-chip px-3 py-1 font-extrabold ${mode === "update" ? "is-active" : ""}`}
               >
                 更新已有版本
               </button>
             </div>
           )}
 
-        <div className="flex-1 space-y-4 overflow-y-auto px-6 py-4">
+        <div className="mc-chest-scrollbar flex-1 space-y-3.5 overflow-y-auto p-4">
           {mode === "install" ? (
             <ModpackInstallPanel
               onlineProject={isOnlineInstall ? init.project : null}
@@ -472,12 +449,14 @@ export function ModpackDeployModal({
           {activePackTask && <ModpackActiveTaskBar activePackTask={activePackTask} />}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-slate-800 px-6 py-3.5">
+        <footer className="flex items-center justify-end gap-2 border-t-2 border-[#555555] bg-[#c6c6c6] px-4 py-2.5 shadow-[inset_0_2px_0_0_#ffffff]">
           <button
             type="button"
             disabled={busy}
             onClick={onClose}
-            className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+            className={`mc-chest-btn px-4 py-1.5 text-xs font-extrabold ${
+              installResult || updateResult ? "mc-chest-btn-primary" : ""
+            }`}
           >
             {installResult || updateResult ? "完成" : "取消"}
           </button>
@@ -487,14 +466,14 @@ export function ModpackDeployModal({
               type="button"
               disabled={busy || (isOnlineInstall ? !selectedVersionId : !localPath.trim())}
               onClick={handleInstallModpack}
-              className="flex items-center gap-1.5 rounded-xl bg-emerald-500 px-5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
+              className="mc-chest-btn mc-chest-btn-primary inline-flex items-center gap-1.5 px-5 py-1.5 text-xs font-black"
             >
               {busy ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Download className="h-3.5 w-3.5" />
+                <McSpriteIcon name="hopper" size={14} />
               )}
-              {busy ? "安装中..." : "安装整合包"}
+              <span>{busy ? "安装中..." : "安装整合包"}</span>
             </button>
           )}
 
@@ -503,18 +482,18 @@ export function ModpackDeployModal({
               type="button"
               disabled={busy || !previewPlan}
               onClick={handleExecuteUpdate}
-              className="flex items-center gap-1.5 rounded-xl bg-emerald-500 px-5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
+              className="mc-chest-btn mc-chest-btn-primary inline-flex items-center gap-1.5 px-5 py-1.5 text-xs font-black"
             >
               {busy ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <ArrowUpCircle className="h-3.5 w-3.5" />
+                <McSpriteIcon name="emerald" size={14} />
               )}
-              {busy ? "更新中..." : "开始更新"}
+              <span>{busy ? "更新中..." : "开始更新"}</span>
             </button>
           )}
-        </div>
+        </footer>
       </div>
-    </div>
+    </section>
   );
 }

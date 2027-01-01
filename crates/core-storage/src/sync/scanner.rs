@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use core_db::{Database, FsFileCacheRow, InstanceFileRow};
@@ -7,36 +6,33 @@ use core_types::{AppError, AppResult, ResolvedAppPaths, unix_timestamp_ms};
 use tracing::{debug, warn};
 
 use crate::cas::{blob_path_for_sha256, ingest_file_into_cas};
-use crate::fs_fingerprint::{FileStatFingerprint, stat_file_fingerprint};
+use crate::fs_fingerprint::{
+    FileStatFingerprint, probe_instance_dirs_fingerprint, stat_file_fingerprint,
+};
 use crate::linker::{
     LinkMode, materialize_blob_to_instance, paths_refer_to_same_physical_file,
     rename_preserving_case_only_change, unlink_cas_entry, unseal_file_writable,
 };
 use crate::parsers::mod_metadata::{DetectedResourceKind, parse_archive_metadata};
-use crate::parsers::sniffer::{normalize_mod_filename, strip_disabled_suffix};
+use crate::parsers::sniffer::normalize_mod_filename;
 
+use super::dir_probe::{
+    CachedDirSyncState, MAX_CACHED_INSTANCE_DIR_FPS, StatHintMap, cache_row_matches_fp,
+    make_dir_fp_key, misplaced_archive_reason, preserve_locked_entry_in_seen, scan_managed_dirs,
+    synced_dir_fingerprints,
+};
+pub use super::dir_probe::{invalidate_synced_dir_fingerprint, peek_clean_synced_dir_report};
 use super::{
     ContentDomain, InstanceSyncReport, default_resource_type_for_domain,
-    disk_path_for_instance_file, is_managed_filename,
+    disk_path_for_instance_file,
 };
 
-struct ScannedDiskEntry {
-    domain: ContentDomain,
-    disk_path: PathBuf,
-    disk_rel: String,
-    logical_rel: String,
-    base_name: String,
-    enabled: bool,
-    fp: FileStatFingerprint,
-}
-
 /// Synchronizes `<game_dir>/{mods,resourcepacks,shaderpacks}` with SQLite `instance_files`
-/// and `fs_file_cache` using the 64-bit `(dev_id, ino, file_size, mtime_ms)` fast-skip cache:
-/// - Unchanged files skip hashing & parsing in 0ms;
-/// - Corrupt archives hit negative cache (`parse_error`) without thrashing, whereas transient
-///   OS sharing/lock errors (`AppError::Io`) never poison `fs_file_cache` or evict `instance_files`;
-/// - Newly dropped external files are ingested into read-only CAS and deduplicated via hardlink
-///   when `!is_running` (read-only metadata registration when `is_running`).
+/// and `fs_file_cache` using:
+/// 1. Zero-`CreateFileW` directory quick-fingerprint (`< 0.3 ms` skip when untouched);
+/// 2. `DirEntry::metadata()` `(disk_rel, size, mtime_ms)` fast-skip avoiding per-file `CreateFileW`;
+/// 3. Single `has_cas_blobs_batch` verification + single `commit_instance_files_and_cache_batch` tx;
+/// 4. Case-insensitive logical path dedup on Windows/macOS so `.jar` + `.jar.zip` never collide.
 pub async fn sync_instance_content(
     db: &Database,
     paths: &ResolvedAppPaths,
@@ -45,39 +41,98 @@ pub async fn sync_instance_content(
     is_running: bool,
 ) -> AppResult<InstanceSyncReport> {
     crate::snapshot::remember_app_paths(instance_id, paths);
-    let existing_files_vec = db.list_instance_files(instance_id).await?;
+    let (existing_files_vec, existing_cache_vec) = tokio::try_join!(
+        db.list_instance_files(instance_id),
+        db.list_fs_cache_for_instance(instance_id),
+    )?;
+
     let existing_files: HashMap<String, InstanceFileRow> = existing_files_vec
         .into_iter()
         .map(|f| (f.relative_path.clone(), f))
         .collect();
-    let existing_files_lower: HashMap<String, &InstanceFileRow> = existing_files
-        .values()
-        .map(|f| (f.relative_path.to_ascii_lowercase(), f))
-        .collect();
-
-    let existing_cache_vec = db.list_fs_cache_for_instance(instance_id).await?;
     let existing_cache: HashMap<String, FsFileCacheRow> = existing_cache_vec
         .into_iter()
         .map(|c| (c.relative_path.clone(), c))
         .collect();
 
+    let fp_key = make_dir_fp_key(instance_id, game_dir);
+    let game_dir_for_fp = game_dir.to_path_buf();
+    let cached_state_opt = synced_dir_fingerprints()
+        .get(&fp_key)
+        .map(|r| r.value().clone());
+    if let Some(cached_state) = cached_state_opt
+        && !is_running
+        && existing_files.len() == cached_state.tracked_files_len
+        && existing_cache.len() == cached_state.fs_cache_len
+    {
+        let gdir = game_dir_for_fp.clone();
+        let live_fp = tokio::task::spawn_blocking(move || probe_instance_dirs_fingerprint(&gdir))
+            .await
+            .map_err(|e| AppError::Internal(format!("目录快速指纹探测异常: {e}")))?;
+        if live_fp == cached_state.dir_fp {
+            return Ok(cached_state.steady_report);
+        }
+    }
+
+    let existing_files_lower: HashMap<String, &InstanceFileRow> = existing_files
+        .values()
+        .map(|f| (f.relative_path.to_ascii_lowercase(), f))
+        .collect();
+
+    // Build lightweight `(disk_rel -> (dev_id, ino, size, mtime_ms))` map so `scan_managed_dirs`
+    // skips `CreateFileW` on unchanged cached entries!
+    let known_stat_hints: StatHintMap = existing_cache
+        .iter()
+        .map(|(k, c)| {
+            (
+                k.clone(),
+                FileStatFingerprint {
+                    dev_id: c.dev_id.max(0) as u64,
+                    ino: c.ino.max(0) as u64,
+                    file_size: c.file_size.max(0) as u64,
+                    mtime_ms: c.mtime_ms,
+                },
+            )
+        })
+        .collect();
+
     let game_dir_owned = game_dir.to_path_buf();
-    let scanned_entries = tokio::task::spawn_blocking(move || scan_managed_dirs(&game_dir_owned))
-        .await
-        .map_err(|e| AppError::Internal(format!("目录增量扫描线程异常: {e}")))?;
+    let (dir_fp_before, scanned_entries) = tokio::task::spawn_blocking(move || {
+        let fp = probe_instance_dirs_fingerprint(&game_dir_owned);
+        let entries = scan_managed_dirs(&game_dir_owned, &known_stat_hints);
+        (fp, entries)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("目录增量扫描线程异常: {e}")))?;
+
+    // Batch-check all candidate `blob_sha256`s from `existing_cache` + `existing_files` in ONE query
+    let candidate_shas: Vec<String> = {
+        let mut set = HashSet::with_capacity(existing_cache.len() + existing_files.len());
+        for c in existing_cache.values() {
+            if let Some(sha) = c.blob_sha256.as_ref() {
+                set.insert(sha.clone());
+            }
+        }
+        for f in existing_files.values() {
+            set.insert(f.blob_sha256.clone());
+        }
+        set.into_iter().collect()
+    };
+    let mut known_db_blobs = db.has_cas_blobs_batch(&candidate_shas).await?;
 
     let mut report = InstanceSyncReport {
         scanned_files: scanned_entries.len() as u32,
-        cache_hits: 0,
-        newly_ingested: 0,
-        removed_records: 0,
-        skipped_errors: 0,
-        hardlinked_count: 0,
-        copied_count: 0,
+        ..Default::default()
     };
 
     let mut seen_logical: HashSet<String> = HashSet::with_capacity(scanned_entries.len());
+    let mut seen_logical_lower: HashMap<String, String> =
+        HashMap::with_capacity(scanned_entries.len());
     let mut seen_disk_rels: HashSet<String> = HashSet::with_capacity(scanned_entries.len());
+    let mut file_upserts: Vec<InstanceFileRow> = Vec::new();
+    let mut cache_upserts: Vec<FsFileCacheRow> = Vec::new();
+    let mut mutated_disk = false;
+    let mut saw_transient_io_lock = false;
     let now = unix_timestamp_ms() as i64;
 
     for entry in scanned_entries {
@@ -91,15 +146,25 @@ pub async fn sync_instance_content(
 
         let matched_cache = match matched_cache {
             Some(c) => Some(c),
-            None if entry.fp.has_valid_inode() => db
-                .find_fs_cache_by_dev_ino(entry.fp.dev_id as i64, entry.fp.ino as i64)
-                .await?
-                .filter(|c| {
-                    cache_row_matches_fp(c, entry.fp)
-                        && !(c.parse_error.is_some()
-                            && ContentDomain::from_relative_path(&c.relative_path)
-                                != Some(entry.domain))
-                }),
+            None if entry.fp.has_valid_inode() => {
+                let found = db
+                    .find_fs_cache_by_dev_ino(entry.fp.dev_id as i64, entry.fp.ino as i64)
+                    .await?
+                    .filter(|c| {
+                        cache_row_matches_fp(c, entry.fp)
+                            && !(c.parse_error.is_some()
+                                && ContentDomain::from_relative_path(&c.relative_path)
+                                    != Some(entry.domain))
+                    });
+                if let Some(ref hit) = found
+                    && let Some(ref sha) = hit.blob_sha256
+                    && !known_db_blobs.contains(sha)
+                    && db.get_cas_blob(sha).await?.is_some()
+                {
+                    known_db_blobs.insert(sha.clone());
+                }
+                found
+            }
             None => None,
         };
 
@@ -110,28 +175,34 @@ pub async fn sync_instance_content(
             }
             if let Some(sha) = cache_hit.blob_sha256.as_deref() {
                 let blob_path = blob_path_for_sha256(&paths.store_dir, sha);
-                if blob_path.is_file() && db.get_cas_blob(sha).await?.is_some() {
+                if known_db_blobs.contains(sha) && blob_path.is_file() {
                     report.cache_hits += 1;
-                    let blob_fp = stat_file_fingerprint(&blob_path).ok();
-                    let link_mode = if blob_fp.is_some_and(|bfp| bfp.same_physical_inode(entry.fp))
+                    let prev = existing_files.get(&entry.logical_rel).or_else(|| {
+                        existing_files_lower
+                            .get(&entry.logical_rel.to_ascii_lowercase())
+                            .copied()
+                    });
+
+                    let link_mode = if let Some(p) = prev
+                        && existing_cache.contains_key(&entry.disk_rel)
+                        && p.blob_sha256 == sha
                     {
-                        LinkMode::Hardlink
+                        LinkMode::from_db_str(&p.link_mode)
                     } else {
-                        LinkMode::Copy
+                        let blob_fp = stat_file_fingerprint(&blob_path).ok();
+                        if blob_fp.is_some_and(|bfp| bfp.same_physical_inode(entry.fp)) {
+                            LinkMode::Hardlink
+                        } else {
+                            LinkMode::Copy
+                        }
                     };
+
                     if link_mode == LinkMode::Hardlink {
                         report.hardlinked_count += 1;
                     } else {
                         report.copied_count += 1;
                     }
 
-                    // Fall back to case-insensitive match so case-only renames (`Sodium.jar` -> `sodium.jar`)
-                    // hitting `(dev_id, ino)` preserve `origin` and `version_locked`.
-                    let prev = existing_files.get(&entry.logical_rel).or_else(|| {
-                        existing_files_lower
-                            .get(&entry.logical_rel.to_ascii_lowercase())
-                            .copied()
-                    });
                     let need_db_update = prev.is_none_or(|p| {
                         p.relative_path != entry.logical_rel
                             || p.blob_sha256 != sha
@@ -139,7 +210,8 @@ pub async fn sync_instance_content(
                             || p.link_mode != link_mode.as_str()
                     });
                     if need_db_update {
-                        db.upsert_instance_file(&InstanceFileRow {
+                        report.updated_records += 1;
+                        file_upserts.push(InstanceFileRow {
                             instance_id: instance_id.to_string(),
                             relative_path: entry.logical_rel.clone(),
                             blob_sha256: sha.to_string(),
@@ -150,25 +222,24 @@ pub async fn sync_instance_content(
                                 .unwrap_or_else(|| "local_sync".to_string()),
                             version_locked: prev.is_some_and(|p| p.version_locked),
                             updated_at: now,
-                        })
-                        .await?;
+                        });
                     }
                     if !existing_cache.contains_key(&entry.disk_rel) {
-                        let _ = db
-                            .upsert_fs_cache_entry(&FsFileCacheRow {
-                                instance_id: instance_id.to_string(),
-                                relative_path: entry.disk_rel.clone(),
-                                dev_id: entry.fp.dev_id as i64,
-                                ino: entry.fp.ino as i64,
-                                file_size: entry.fp.file_size as i64,
-                                mtime_ms: entry.fp.mtime_ms,
-                                blob_sha256: Some(sha.to_string()),
-                                detected_ext: cache_hit.detected_ext.clone(),
-                                parse_error: None,
-                                updated_at: now,
-                            })
-                            .await;
+                        cache_upserts.push(FsFileCacheRow {
+                            instance_id: instance_id.to_string(),
+                            relative_path: entry.disk_rel.clone(),
+                            dev_id: entry.fp.dev_id as i64,
+                            ino: entry.fp.ino as i64,
+                            file_size: entry.fp.file_size as i64,
+                            mtime_ms: entry.fp.mtime_ms,
+                            blob_sha256: Some(sha.to_string()),
+                            detected_ext: cache_hit.detected_ext.clone(),
+                            parse_error: None,
+                            updated_at: now,
+                        });
                     }
+                    seen_logical_lower
+                        .insert(entry.logical_rel.to_ascii_lowercase(), sha.to_string());
                     seen_logical.insert(entry.logical_rel);
                     continue;
                 }
@@ -182,10 +253,10 @@ pub async fn sync_instance_content(
                 .copied()
         }) {
             let blob_path = blob_path_for_sha256(&paths.store_dir, &prev.blob_sha256);
-            if blob_path.is_file()
+            if known_db_blobs.contains(&prev.blob_sha256)
+                && blob_path.is_file()
                 && stat_file_fingerprint(&blob_path)
                     .is_ok_and(|bfp| bfp.same_physical_inode(entry.fp))
-                && db.get_cas_blob(&prev.blob_sha256).await?.is_some()
             {
                 report.cache_hits += 1;
                 report.hardlinked_count += 1;
@@ -193,7 +264,8 @@ pub async fn sync_instance_content(
                     || !prev.link_mode.eq_ignore_ascii_case("hardlink")
                     || prev.relative_path != entry.logical_rel
                 {
-                    db.upsert_instance_file(&InstanceFileRow {
+                    report.updated_records += 1;
+                    file_upserts.push(InstanceFileRow {
                         instance_id: instance_id.to_string(),
                         relative_path: entry.logical_rel.clone(),
                         blob_sha256: prev.blob_sha256.clone(),
@@ -202,23 +274,24 @@ pub async fn sync_instance_content(
                         origin: prev.origin.clone(),
                         version_locked: prev.version_locked,
                         updated_at: now,
-                    })
-                    .await?;
+                    });
                 }
-                let _ = db
-                    .upsert_fs_cache_entry(&FsFileCacheRow {
-                        instance_id: instance_id.to_string(),
-                        relative_path: entry.disk_rel.clone(),
-                        dev_id: entry.fp.dev_id as i64,
-                        ino: entry.fp.ino as i64,
-                        file_size: entry.fp.file_size as i64,
-                        mtime_ms: entry.fp.mtime_ms,
-                        blob_sha256: Some(prev.blob_sha256.clone()),
-                        detected_ext: None,
-                        parse_error: None,
-                        updated_at: now,
-                    })
-                    .await;
+                cache_upserts.push(FsFileCacheRow {
+                    instance_id: instance_id.to_string(),
+                    relative_path: entry.disk_rel.clone(),
+                    dev_id: entry.fp.dev_id as i64,
+                    ino: entry.fp.ino as i64,
+                    file_size: entry.fp.file_size as i64,
+                    mtime_ms: entry.fp.mtime_ms,
+                    blob_sha256: Some(prev.blob_sha256.clone()),
+                    detected_ext: None,
+                    parse_error: None,
+                    updated_at: now,
+                });
+                seen_logical_lower.insert(
+                    entry.logical_rel.to_ascii_lowercase(),
+                    prev.blob_sha256.clone(),
+                );
                 seen_logical.insert(entry.logical_rel);
                 continue;
             }
@@ -238,20 +311,18 @@ pub async fn sync_instance_content(
             Ok((kind, mut meta)) => {
                 if let Some(reason) = misplaced_archive_reason(domain, &kind) {
                     warn!(path = %entry.disk_rel, %reason, "Skipping misplaced archive in managed directory");
-                    let _ = db
-                        .upsert_fs_cache_entry(&FsFileCacheRow {
-                            instance_id: instance_id.to_string(),
-                            relative_path: entry.disk_rel.clone(),
-                            dev_id: entry.fp.dev_id as i64,
-                            ino: entry.fp.ino as i64,
-                            file_size: entry.fp.file_size as i64,
-                            mtime_ms: entry.fp.mtime_ms,
-                            blob_sha256: None,
-                            detected_ext: None,
-                            parse_error: Some(reason),
-                            updated_at: now,
-                        })
-                        .await;
+                    cache_upserts.push(FsFileCacheRow {
+                        instance_id: instance_id.to_string(),
+                        relative_path: entry.disk_rel.clone(),
+                        dev_id: entry.fp.dev_id as i64,
+                        ino: entry.fp.ino as i64,
+                        file_size: entry.fp.file_size as i64,
+                        mtime_ms: entry.fp.mtime_ms,
+                        blob_sha256: None,
+                        detected_ext: None,
+                        parse_error: Some(reason),
+                        updated_at: now,
+                    });
                     report.skipped_errors += 1;
                     continue;
                 }
@@ -261,9 +332,7 @@ pub async fn sync_instance_content(
                 (kind, meta)
             }
             Err(err @ AppError::Io { .. }) => {
-                // Transient file lock (`ERROR_SHARING_VIOLATION` / `PermissionDenied`):
-                // NEVER write a negative `parse_error` row into `fs_file_cache` and preserve
-                // existing `instance_files` records until the file handle is released.
+                saw_transient_io_lock = true;
                 warn!(
                     path = %entry.disk_rel,
                     error = %err,
@@ -273,27 +342,25 @@ pub async fn sync_instance_content(
                     &entry.logical_rel,
                     &existing_files_lower,
                     &mut seen_logical,
+                    &mut seen_logical_lower,
                 );
                 report.skipped_errors += 1;
                 continue;
             }
             Err(err) => {
-                // Corrupt archive: write negative cache so subsequent syncs skip in 0ms
                 warn!(path = %entry.disk_rel, error = %err, "Failed to parse external file; caching negative entry");
-                let _ = db
-                    .upsert_fs_cache_entry(&FsFileCacheRow {
-                        instance_id: instance_id.to_string(),
-                        relative_path: entry.disk_rel.clone(),
-                        dev_id: entry.fp.dev_id as i64,
-                        ino: entry.fp.ino as i64,
-                        file_size: entry.fp.file_size as i64,
-                        mtime_ms: entry.fp.mtime_ms,
-                        blob_sha256: None,
-                        detected_ext: None,
-                        parse_error: Some(err.to_string()),
-                        updated_at: now,
-                    })
-                    .await;
+                cache_upserts.push(FsFileCacheRow {
+                    instance_id: instance_id.to_string(),
+                    relative_path: entry.disk_rel.clone(),
+                    dev_id: entry.fp.dev_id as i64,
+                    ino: entry.fp.ino as i64,
+                    file_size: entry.fp.file_size as i64,
+                    mtime_ms: entry.fp.mtime_ms,
+                    blob_sha256: None,
+                    detected_ext: None,
+                    parse_error: Some(err.to_string()),
+                    updated_at: now,
+                });
                 report.skipped_errors += 1;
                 continue;
             }
@@ -311,6 +378,7 @@ pub async fn sync_instance_content(
         {
             Ok((row, _)) => row,
             Err(err @ AppError::Io { .. }) => {
+                saw_transient_io_lock = true;
                 warn!(
                     path = %entry.disk_rel,
                     error = %err,
@@ -320,15 +388,18 @@ pub async fn sync_instance_content(
                     &entry.logical_rel,
                     &existing_files_lower,
                     &mut seen_logical,
+                    &mut seen_logical_lower,
                 );
                 report.skipped_errors += 1;
                 continue;
             }
             Err(err) => return Err(err),
         };
+        known_db_blobs.insert(blob_row.sha256.clone());
         let blob_path = blob_path_for_sha256(&paths.store_dir, &blob_row.sha256);
 
-        // Auto-normalize externally dropped malformed mod extensions (`.jar.zip`/`.apk`/`.JAR`) when idle
+        // Auto-normalize externally dropped malformed mod extensions (`.jar.zip`/`.apk`/`.JAR`) when idle,
+        // checking case-insensitively on Windows/macOS so `sodium.jar` + `Sodium.jar.zip` never collide!
         let mut final_logical_rel = entry.logical_rel.clone();
         let mut final_disk_rel = entry.disk_rel.clone();
         let mut final_disk_path = entry.disk_path.clone();
@@ -341,9 +412,23 @@ pub async fn sync_instance_content(
             let norm_name = normalize_mod_filename(&entry.base_name, is_liteloader);
             if norm_name != entry.base_name {
                 let norm_logical = format!("mods/{norm_name}");
-                let norm_disk = disk_path_for_instance_file(game_dir, &norm_logical, entry.enabled);
-                if !seen_logical.contains(&norm_logical) {
+                let norm_lower = norm_logical.to_ascii_lowercase();
+                if let Some(existing_sha) = seen_logical_lower.get(&norm_lower) {
+                    if existing_sha == &blob_row.sha256 {
+                        // Exact same content as already-tracked `mods/sodium.jar`: remove redundant `.jar.zip`
+                        let dup_disk = entry.disk_path.clone();
+                        let _ =
+                            tokio::task::spawn_blocking(move || unlink_cas_entry(&dup_disk, None))
+                                .await;
+                        seen_disk_rels.remove(&entry.disk_rel);
+                        mutated_disk = true;
+                        continue;
+                    }
+                } else {
+                    let norm_disk =
+                        disk_path_for_instance_file(game_dir, &norm_logical, entry.enabled);
                     old_malformed_path = Some(entry.disk_path.clone());
+                    seen_disk_rels.remove(&entry.disk_rel);
                     final_logical_rel = norm_logical.clone();
                     final_disk_rel = if entry.enabled {
                         norm_logical
@@ -390,6 +475,7 @@ pub async fn sync_instance_content(
                 let blob_c = blob_path.clone();
                 let needs_rename = old_c.as_ref().is_some_and(|o| o != &disk_c);
                 if needs_rename || mode == LinkMode::Hardlink {
+                    mutated_disk = true;
                     let (m, f) = tokio::task::spawn_blocking(move || -> AppResult<_> {
                         let res_mode = if needs_rename {
                             let src = old_c.as_deref().unwrap_or(&disk_c);
@@ -410,6 +496,7 @@ pub async fn sync_instance_content(
             }
             (mode, fp)
         } else {
+            mutated_disk = true;
             let blob_c = blob_path.clone();
             let disk_c = final_disk_path.clone();
             let old_c = old_malformed_path.clone();
@@ -441,7 +528,7 @@ pub async fn sync_instance_content(
         }
         report.newly_ingested += 1;
 
-        db.upsert_instance_file(&InstanceFileRow {
+        file_upserts.push(InstanceFileRow {
             instance_id: instance_id.to_string(),
             relative_path: final_logical_rel.clone(),
             blob_sha256: blob_row.sha256.clone(),
@@ -452,44 +539,108 @@ pub async fn sync_instance_content(
                 .unwrap_or_else(|| "local_sync".to_string()),
             version_locked: prev.is_some_and(|p| p.version_locked),
             updated_at: now,
-        })
-        .await?;
+        });
 
         let defer_cache_until_idle = is_running
             && (needs_deferred_normalization_on_idle
                 || (!explicitly_copied && link_mode == LinkMode::Copy));
         if !defer_cache_until_idle {
-            db.upsert_fs_cache_entry(&FsFileCacheRow {
+            cache_upserts.push(FsFileCacheRow {
                 instance_id: instance_id.to_string(),
                 relative_path: final_disk_rel,
                 dev_id: final_fp.dev_id as i64,
                 ino: final_fp.ino as i64,
                 file_size: final_fp.file_size as i64,
                 mtime_ms: final_fp.mtime_ms,
-                blob_sha256: Some(blob_row.sha256),
+                blob_sha256: Some(blob_row.sha256.clone()),
                 detected_ext: None,
                 parse_error: None,
                 updated_at: now,
-            })
-            .await?;
+            });
         }
 
+        seen_logical_lower.insert(
+            final_logical_rel.to_ascii_lowercase(),
+            blob_row.sha256.clone(),
+        );
         seen_logical.insert(final_logical_rel);
     }
 
-    // 3. Reconcile removed files from `instance_files`
+    // 3. Reconcile removed files from `instance_files` & stale `fs_file_cache` in ONE batch transaction!
+    let mut deleted_file_paths = Vec::new();
     for old_rel in existing_files.keys() {
+        let superseded_by_case = cfg!(any(target_os = "windows", target_os = "macos"))
+            && seen_logical_lower.contains_key(&old_rel.to_ascii_lowercase());
         if !seen_logical.contains(old_rel) {
-            db.delete_instance_file(instance_id, old_rel).await?;
-            report.removed_records += 1;
+            if !superseded_by_case {
+                report.removed_records += 1;
+            }
+            deleted_file_paths.push(old_rel.clone());
         }
     }
 
-    // 4. Prune stale `fs_file_cache` entries
+    let mut deleted_cache_paths = Vec::new();
     for old_disk_rel in existing_cache.keys() {
         if !seen_disk_rels.contains(old_disk_rel) {
-            let _ = db.delete_fs_cache_entry(instance_id, old_disk_rel).await;
+            deleted_cache_paths.push(old_disk_rel.clone());
         }
+    }
+
+    let clear_peer_sync =
+        !file_upserts.is_empty() || !deleted_file_paths.is_empty() || report.updated_records > 0;
+    db.commit_instance_files_and_cache_batch(
+        instance_id,
+        &file_upserts,
+        &cache_upserts,
+        &deleted_file_paths,
+        &deleted_cache_paths,
+        clear_peer_sync,
+    )
+    .await?;
+
+    if !is_running && !saw_transient_io_lock {
+        let final_dir_fp = if mutated_disk {
+            let gdir = game_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || probe_instance_dirs_fingerprint(&gdir))
+                .await
+                .unwrap_or(dir_fp_before)
+        } else {
+            dir_fp_before
+        };
+
+        let final_cache_keys: HashSet<&str> = existing_cache
+            .keys()
+            .map(String::as_str)
+            .filter(|k| !deleted_cache_paths.iter().any(|d| d == k))
+            .chain(cache_upserts.iter().map(|c| c.relative_path.as_str()))
+            .collect();
+
+        let map = synced_dir_fingerprints();
+        if map.len() >= MAX_CACHED_INSTANCE_DIR_FPS {
+            map.clear();
+        }
+        map.insert(
+            fp_key,
+            CachedDirSyncState {
+                dir_fp: final_dir_fp,
+                tracked_files_len: seen_logical.len(),
+                fs_cache_len: final_cache_keys.len(),
+                steady_report: InstanceSyncReport {
+                    scanned_files: (report.cache_hits
+                        + report.newly_ingested
+                        + report.skipped_errors),
+                    cache_hits: report.cache_hits + report.newly_ingested,
+                    newly_ingested: 0,
+                    removed_records: 0,
+                    updated_records: 0,
+                    skipped_errors: report.skipped_errors,
+                    hardlinked_count: report.hardlinked_count,
+                    copied_count: report.copied_count,
+                },
+            },
+        );
+    } else {
+        invalidate_synced_dir_fingerprint(instance_id);
     }
 
     debug!(
@@ -498,118 +649,9 @@ pub async fn sync_instance_content(
         cache_hits = report.cache_hits,
         newly_ingested = report.newly_ingested,
         removed = report.removed_records,
+        updated = report.updated_records,
         "Synced instance content directory"
     );
 
     Ok(report)
-}
-
-fn preserve_locked_entry_in_seen(
-    entry_logical_rel: &str,
-    existing_files_lower: &HashMap<String, &InstanceFileRow>,
-    seen_logical: &mut HashSet<String>,
-) {
-    seen_logical.insert(entry_logical_rel.to_string());
-    if let Some(prev) = existing_files_lower.get(&entry_logical_rel.to_ascii_lowercase()) {
-        seen_logical.insert(prev.relative_path.clone());
-    }
-}
-
-fn misplaced_archive_reason(domain: ContentDomain, kind: &DetectedResourceKind) -> Option<String> {
-    match (domain, kind) {
-        (_, DetectedResourceKind::Modpack { format_label, .. }) => Some(format!(
-            "检测到整合包 ({format_label}) 被放入 {} 目录，已跳过",
-            domain.as_dir_name()
-        )),
-        (_, DetectedResourceKind::WorldSave { .. }) => Some(format!(
-            "检测到地图存档被误放入 {} 目录，请拖入主界面自动解压至 saves/",
-            domain.as_dir_name()
-        )),
-        (ContentDomain::Mods, DetectedResourceKind::OptiFineInstaller { .. }) => {
-            Some("检测到 OptiFine 安装包被直接放入 mods/，请通过「版本组件」安装".to_string())
-        }
-        (ContentDomain::Mods, DetectedResourceKind::ResourcePack { .. }) => {
-            Some("检测到材质包被误放入 mods/ 目录，请移至 resourcepacks/".to_string())
-        }
-        (ContentDomain::Mods, DetectedResourceKind::ShaderPack { .. }) => {
-            Some("检测到光影包被误放入 mods/ 目录，请移至 shaderpacks/".to_string())
-        }
-        (ContentDomain::Mods, DetectedResourceKind::DataPack) => {
-            Some("检测到数据包被误放入 mods/ 目录，请放入具体存档的 datapacks/".to_string())
-        }
-        _ => None,
-    }
-}
-
-fn scan_managed_dirs(game_dir: &Path) -> Vec<ScannedDiskEntry> {
-    let mut out = Vec::new();
-    for domain in ContentDomain::all() {
-        let dir = game_dir.join(domain.as_dir_name());
-        let Ok(rd) = fs::read_dir(&dir) else {
-            continue;
-        };
-
-        let mut raw_files: Vec<(String, PathBuf, bool, String)> = Vec::new();
-        for entry in rd.flatten() {
-            let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if !meta.is_file() || meta.file_type().is_symlink() {
-                continue;
-            }
-            let disk_name = entry.file_name().to_string_lossy().to_string();
-            if disk_name.starts_with('.') {
-                continue;
-            }
-            let (base_name, enabled) = strip_disabled_suffix(&disk_name);
-            if !is_managed_filename(domain, base_name) {
-                continue;
-            }
-            let base_owned = base_name.to_string();
-            raw_files.push((disk_name, path, enabled, base_owned));
-        }
-
-        // Visit enabled files before `.disabled` files so case-insensitive collisions prefer enabled
-        raw_files.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-
-        let mut seen_lower: HashSet<String> = HashSet::new();
-        for (disk_name, path, enabled, base_name) in raw_files {
-            let logical_rel = format!("{}/{base_name}", domain.as_dir_name());
-            let lower_key = logical_rel.to_ascii_lowercase();
-            if !seen_lower.insert(lower_key) {
-                warn!(
-                    file = %disk_name,
-                    domain = domain.as_dir_name(),
-                    "Skipping case-insensitive duplicate content file during sync"
-                );
-                continue;
-            }
-            let Ok(fp) = stat_file_fingerprint(&path) else {
-                continue;
-            };
-            let disk_rel = format!("{}/{disk_name}", domain.as_dir_name());
-            out.push(ScannedDiskEntry {
-                domain,
-                disk_path: path,
-                disk_rel,
-                logical_rel,
-                base_name,
-                enabled,
-                fp,
-            });
-        }
-    }
-    out
-}
-
-fn cache_row_matches_fp(c: &FsFileCacheRow, fp: FileStatFingerprint) -> bool {
-    if c.file_size != fp.file_size as i64 || c.mtime_ms != fp.mtime_ms {
-        return false;
-    }
-    if fp.has_valid_inode() {
-        c.dev_id == fp.dev_id as i64 && c.ino == fp.ino as i64
-    } else {
-        true
-    }
 }

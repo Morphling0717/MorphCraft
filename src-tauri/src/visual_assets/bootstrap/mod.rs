@@ -60,13 +60,42 @@ fn vanilla_skin_cache_paths(paths: &ResolvedAppPaths) -> (PathBuf, PathBuf) {
     )
 }
 
-fn clear_readonly_if_exists(path: &Path) {
+pub(super) fn clear_readonly_if_exists(path: &Path) {
     if let Ok(meta) = fs::metadata(path) {
         let mut perms = meta.permissions();
         if perms.readonly() {
             #[allow(clippy::permissions_set_readonly_false)]
             perms.set_readonly(false);
             let _ = fs::set_permissions(path, perms);
+        }
+    }
+}
+
+pub(super) fn prune_stale_visual_cache_files(cache_dir: &Path) {
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() && !meta.file_type().is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let is_superseded_items = name.starts_with("official_items_v")
+            && name.ends_with(".dat")
+            && name != super::fallback_items::SEALED_ITEMS_BUNDLE_FILENAME;
+        let is_superseded_basecamp = name.starts_with("official_basecamp_v")
+            && name.ends_with(".dat")
+            && name != SEALED_BUNDLE_FILENAME;
+        let is_leftover_tmp = name.contains(".tmp.");
+        if is_superseded_items || is_superseded_basecamp || is_leftover_tmp {
+            if !meta.file_type().is_symlink() {
+                clear_readonly_if_exists(&path);
+            }
+            let _ = fs::remove_file(&path);
         }
     }
 }
@@ -159,6 +188,7 @@ pub fn seal_visual_cache_bundle(
     let bundle_path = sealed_visual_bundle_path(paths);
     atomic_write_sealed(&bundle_path, &zip_buf.into_inner())?;
     if let Some(cache_dir) = bundle_path.parent() {
+        prune_stale_visual_cache_files(cache_dir);
         hide_cache_dir_on_windows(cache_dir);
     }
 
@@ -330,8 +360,18 @@ pub async fn run_visual_bootstrap(
 ) -> AppResult<VisualBootstrapStatusDto> {
     let _guard = cache.lock_bootstrap().await;
 
-    let fast = check_visual_bootstrap_status(paths);
+    let paths_probe = paths.clone();
+    let fast = tokio::task::spawn_blocking(move || check_visual_bootstrap_status(&paths_probe))
+        .await
+        .map_err(|e| AppError::Internal(format!("检查基础材质缓存线程异常: {e}")))?;
     if fast.ready {
+        let items_probe = super::fallback_items::sealed_fallback_items_path(paths);
+        let has_items = tokio::task::spawn_blocking(move || items_probe.is_file())
+            .await
+            .unwrap_or(false);
+        if !has_items {
+            super::fallback_items::ensure_official_fallback_items_cache(paths, net, cache).await;
+        }
         return Ok(fast);
     }
 
@@ -344,8 +384,10 @@ pub async fn run_visual_bootstrap(
     task_node.set_message("正在下载官方界面方块与默认皮肤材质...");
 
     let candidates: [&str; 2] = match net.mirror_preference() {
-        MirrorPreference::OfficialOnly => [V1214_OFFICIAL_CLIENT_URL, V1214_BMCLAPI_CLIENT_URL],
-        _ => [V1214_BMCLAPI_CLIENT_URL, V1214_OFFICIAL_CLIENT_URL],
+        MirrorPreference::OfficialOnly | MirrorPreference::OfficialFirst => {
+            [V1214_OFFICIAL_CLIENT_URL, V1214_BMCLAPI_CLIENT_URL]
+        }
+        MirrorPreference::SmartDomestic => [V1214_BMCLAPI_CLIENT_URL, V1214_OFFICIAL_CLIENT_URL],
     };
 
     let res = fetch_bundle_from_candidates(
@@ -361,10 +403,17 @@ pub async fn run_visual_bootstrap(
 
     match res {
         Ok(entries) => {
-            if let Err(err) = seal_visual_cache_bundle(paths, &entries) {
+            let paths_seal = paths.clone();
+            let seal_res = tokio::task::spawn_blocking(move || {
+                seal_visual_cache_bundle(&paths_seal, &entries)
+            })
+            .await
+            .map_err(|e| AppError::Internal(format!("写入基础材质归档线程异常: {e}")))?;
+            if let Err(err) = seal_res {
                 task_node.mark_failed(err.to_string());
                 return Err(err);
             }
+            super::fallback_items::ensure_official_fallback_items_cache(paths, net, cache).await;
             cache.clear_cached_packs();
             task_node.inc_completed_units();
             task_node.mark_completed("官方界面材质初始化完成");
@@ -581,6 +630,25 @@ mod tests {
 
         seal_visual_cache_bundle(&paths, &extracted_206).unwrap();
         assert!(is_sealed_visual_cache_intact(&paths));
+
+        // Verify stale superseded visual cache bundles & leftover tmp files are pruned cleanly
+        let cache_dir = bundle_file.parent().unwrap();
+        let stale_items = cache_dir.join("official_items_v4.dat");
+        let stale_base = cache_dir.join("official_basecamp_v0.dat");
+        let stale_tmp = cache_dir.join("official_items_v6.tmp.9999");
+        let current_items =
+            cache_dir.join(super::super::fallback_items::SEALED_ITEMS_BUNDLE_FILENAME);
+        for p in [&stale_items, &stale_base, &stale_tmp, &current_items] {
+            fs::write(p, b"stub").unwrap();
+            seal_file_readonly(p);
+        }
+        prune_stale_visual_cache_files(cache_dir);
+        assert!(!stale_items.exists());
+        assert!(!stale_base.exists());
+        assert!(!stale_tmp.exists());
+        assert!(current_items.exists());
+        assert!(bundle_file.exists());
+        clear_readonly_if_exists(&current_items);
 
         srv.abort();
     }

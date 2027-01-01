@@ -471,9 +471,8 @@ impl TaskNode {
                 let dt = now.duration_since(st.last_sample_at).as_secs_f64();
                 if total_bytes != st.last_total_bytes {
                     st.last_total_bytes = total_bytes;
-                    st.last_sample_at = now;
-                    st.last_bytes = completed_bytes;
-                } else if dt >= 0.04 {
+                }
+                if dt >= 0.04 {
                     let delta = completed_bytes.saturating_sub(st.last_bytes) as f64;
                     let instant_bps = delta / dt;
                     st.ema_bps = if st.ema_bps <= 1.0 {

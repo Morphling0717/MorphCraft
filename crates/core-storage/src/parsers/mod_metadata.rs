@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::cas::ParsedBlobMetadata;
+use crate::parsers::icon_extractor::resolve_icon_bytes_from_zip;
 use crate::parsers::jvm_class::{parse_class_mod_hints, read_class_major_version};
 use crate::parsers::lenient_json::parse_lenient_json;
 use crate::parsers::lenient_zip::LenientZipReader;
@@ -15,7 +16,6 @@ use crate::parsers::pack_detector::{
 use crate::world_peeler::{WorldArchivePeelPlan, analyze_nested_world_archive};
 
 const MAX_MANIFEST_TEXT_BYTES: usize = 2 * 1024 * 1024;
-const MAX_ICON_READ_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(
@@ -212,6 +212,17 @@ pub fn parse_archive_metadata(
                 .map(String::as_str)
                 .unwrap_or("");
 
+            // Forge & NeoForge allow `logoFile = "..."` at the root of `mods.toml`!
+            if icon_candidate_path.is_none()
+                && let Some(root_logo) = doc
+                    .get("logoFile")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                icon_candidate_path = Some(root_logo.to_string());
+            }
+
             if let Some(mods_arr) = doc.get("mods").and_then(|v| v.as_array()) {
                 for (idx, m) in mods_arr.iter().enumerate() {
                     let mod_id = m.get("modId").and_then(|v| v.as_str()).map(str::trim);
@@ -241,7 +252,11 @@ pub fn parse_archive_metadata(
                             meta.mod_version = Some(v);
                         }
                         if icon_candidate_path.is_none()
-                            && let Some(logo) = m.get("logoFile").and_then(|v| v.as_str())
+                            && let Some(logo) = m
+                                .get("logoFile")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
                         {
                             icon_candidate_path = Some(logo.to_string());
                         }
@@ -474,9 +489,11 @@ pub fn parse_archive_metadata(
                 .clone()
                 .or_else(|| Some(archive_stem.to_string()));
         }
-        if let Some(icon_path) = icon_candidate_path {
-            meta.icon_png_bytes = zip.read_entry_bytes(&icon_path, MAX_ICON_READ_BYTES);
-        }
+        meta.icon_png_bytes = resolve_icon_bytes_from_zip(
+            &mut zip,
+            icon_candidate_path.as_deref(),
+            meta.mod_id.as_deref(),
+        );
         return Ok((DetectedResourceKind::Mod, meta));
     }
 
@@ -492,8 +509,9 @@ pub fn parse_archive_metadata(
 
     // 4. ShaderPack detection
     if let Some(nested_prefix) = detect_shaderpack_prefix(&entry_names) {
-        meta.resource_type = "shader".to_string();
+        meta.resource_type = "shaderpack".to_string();
         meta.mod_name = Some(archive_stem.to_string());
+        meta.icon_png_bytes = resolve_icon_bytes_from_zip(&mut zip, None, None);
         return Ok((DetectedResourceKind::ShaderPack { nested_prefix }, meta));
     }
 

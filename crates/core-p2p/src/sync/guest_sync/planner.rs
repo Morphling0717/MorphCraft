@@ -1,12 +1,15 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use core_db::{Database, InstanceRow};
 use core_modplatform::{CurseForgeClient, ModrinthClient, instance_game_dir};
 use core_net::NetClient;
 use core_storage::{blob_path_for_sha256, compute_file_hashes_streaming, hold_cas_gc_read_guard};
-use core_types::{AppResult, ResolvedAppPaths, SafeJsUint};
+use core_types::{AppError, AppResult, ResolvedAppPaths, SafeJsUint};
+use parking_lot::Mutex;
 
 use super::{P2pSyncPreviewDto, UnverifiedCustomJarDto};
 use crate::sync::manifest::{RoomSyncFileEntry, RoomSyncManifest, validate_room_manifest};
@@ -29,7 +32,15 @@ pub(super) struct SyncResolutionPlan {
     pub(super) to_remove_cas_paths: Vec<String>,
 }
 
+type CachedPublicDownloadMap = HashMap<String, (Instant, HashMap<String, ResolvedPublicDownload>)>;
+
+fn public_download_plan_cache() -> &'static Mutex<CachedPublicDownloadMap> {
+    static CACHE: OnceLock<Mutex<CachedPublicDownloadMap>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 async fn resolve_public_downloads_for_missing_cas(
+    manifest_fingerprint: &str,
     net: &NetClient,
     cf_api_key: Option<String>,
     missing_cas: &[RoomSyncFileEntry],
@@ -38,6 +49,18 @@ async fn resolve_public_downloads_for_missing_cas(
     let mut resolved = HashMap::new();
     if missing_cas.is_empty() || skip_online_lookup {
         return resolved;
+    }
+
+    {
+        let mut cache = public_download_plan_cache().lock();
+        cache.retain(|_, (ts, _)| ts.elapsed() < Duration::from_secs(5 * 60));
+        if let Some((_, cached_map)) = cache.get(manifest_fingerprint)
+            && missing_cas
+                .iter()
+                .all(|e| cached_map.contains_key(&e.relative_path))
+        {
+            return cached_map.clone();
+        }
     }
 
     let sha1_list: Vec<String> = missing_cas.iter().map(|e| e.sha1.clone()).collect();
@@ -117,6 +140,22 @@ async fn resolve_public_downloads_for_missing_cas(
         }
     }
 
+    if !resolved.is_empty() {
+        let mut cache = public_download_plan_cache().lock();
+        if cache.len() >= 16
+            && let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, (ts, _))| *ts)
+                .map(|(k, _)| k.clone())
+        {
+            cache.remove(&oldest);
+        }
+        cache.insert(
+            manifest_fingerprint.to_string(),
+            (Instant::now(), resolved.clone()),
+        );
+    }
+
     resolved
 }
 
@@ -133,34 +172,56 @@ pub(super) async fn plan_sync(
 ) -> AppResult<SyncResolutionPlan> {
     validate_room_manifest(manifest)?;
 
-    let mut cas_hits = Vec::new();
-    let mut missing_cas = Vec::new();
-    let mut p2p_config_files = Vec::new();
-    let mut unchanged_configs = 0u32;
+    let cas_entries: Vec<RoomSyncFileEntry> = manifest
+        .files
+        .iter()
+        .filter(|e| e.is_cas_domain)
+        .cloned()
+        .collect();
+    let non_cas_entries: Vec<RoomSyncFileEntry> = manifest
+        .files
+        .iter()
+        .filter(|e| !e.is_cas_domain)
+        .cloned()
+        .collect();
+
+    let (cas_hits, missing_cas) = if cas_entries.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        let _gc_guard = hold_cas_gc_read_guard().await;
+        let shas: Vec<String> = cas_entries.iter().map(|e| e.sha256.clone()).collect();
+        let db_hits = db.has_cas_blobs_batch(&shas).await?;
+        let store_dir = paths.store_dir.clone();
+        let (hits, misses) = tokio::task::spawn_blocking(move || {
+            let mut h = Vec::new();
+            let mut m = Vec::new();
+            for entry in cas_entries {
+                if db_hits.contains(&entry.sha256)
+                    && blob_path_for_sha256(&store_dir, &entry.sha256).is_file()
+                {
+                    h.push(entry);
+                } else {
+                    m.push(entry);
+                }
+            }
+            (h, m)
+        })
+        .await
+        .map_err(|e| AppError::Internal(format!("校验本地 CAS 缓存线程异常: {e}")))?;
+
+        if let Some(jid) = pin_job_id {
+            for hit in &hits {
+                db.pin_job_blob_ref(jid, &hit.sha256).await?;
+            }
+        }
+        (hits, misses)
+    };
 
     let target_game_dir = target_instance.map(|inst| instance_game_dir(inst, paths));
-
-    for entry in &manifest.files {
-        if entry.is_cas_domain {
-            let hit = {
-                let _gc_guard = hold_cas_gc_read_guard().await;
-                let blob_in_db = db.get_cas_blob(&entry.sha256).await?.is_some();
-                let blob_on_disk = blob_path_for_sha256(&paths.store_dir, &entry.sha256).is_file();
-                if blob_in_db && blob_on_disk {
-                    if let Some(jid) = pin_job_id {
-                        db.pin_job_blob_ref(jid, &entry.sha256).await?;
-                    }
-                    true
-                } else {
-                    false
-                }
-            };
-            if hit {
-                cas_hits.push(entry.clone());
-            } else {
-                missing_cas.push(entry.clone());
-            }
-        } else {
+    let (p2p_config_files, unchanged_configs) = tokio::task::spawn_blocking(move || {
+        let mut p2p_cfg = Vec::new();
+        let mut unchanged = 0u32;
+        for entry in non_cas_entries {
             let mut same_on_disk = false;
             if let Some(ref gdir) = target_game_dir {
                 let candidate = gdir.join(&entry.relative_path);
@@ -175,16 +236,24 @@ pub(super) async fn plan_sync(
                 }
             }
             if same_on_disk {
-                unchanged_configs += 1;
+                unchanged += 1;
             } else {
-                p2p_config_files.push(entry.clone());
+                p2p_cfg.push(entry);
             }
         }
-    }
+        (p2p_cfg, unchanged)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("比对本地配置文件线程异常: {e}")))?;
 
-    let public_map =
-        resolve_public_downloads_for_missing_cas(net, cf_api_key, &missing_cas, skip_online_lookup)
-            .await;
+    let public_map = resolve_public_downloads_for_missing_cas(
+        &manifest.fingerprint_sha256,
+        net,
+        cf_api_key,
+        &missing_cas,
+        skip_online_lookup,
+    )
+    .await;
 
     let mut public_downloads = Vec::new();
     let mut p2p_cas_files = Vec::new();

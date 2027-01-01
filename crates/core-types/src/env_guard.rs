@@ -136,17 +136,15 @@ pub fn is_unextracted_archive_temp_path(path: &Path) -> bool {
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
         });
 
-    // Check individual path segments for well-known archive-tool temporary extraction prefixes
-    for component in path.components() {
-        let seg = component.as_os_str().to_string_lossy();
-        let seg_lower = seg.to_ascii_lowercase();
+    // Check individual path segments across both `/` and `\` so Windows & Unix tests behave identically
+    for seg_lower in lower.split(['/', '\\']).filter(|s| !s.is_empty()) {
         if seg_lower.starts_with("rar$ex")
             || seg_lower.starts_with("rar$di")
             || seg_lower.starts_with("rar$dr")
             || (in_temp && seg_lower.starts_with("7zo"))
             || (in_temp && seg_lower.starts_with("7ze"))
             || (in_temp && seg_lower.starts_with("bnz."))
-            || (in_temp && is_explorer_temp_zip_segment(&seg_lower))
+            || (in_temp && is_explorer_temp_zip_segment(seg_lower))
             || (in_temp && seg_lower.starts_with("wzse"))
             || (in_temp && seg_lower.starts_with("360zip$"))
             || (in_temp && seg_lower.starts_with("haozip"))
@@ -192,8 +190,8 @@ pub fn is_cloud_sync_path(path: &Path) -> bool {
 }
 
 fn has_cloud_path_segment(path: &Path) -> bool {
-    for component in path.components() {
-        let seg = component.as_os_str().to_string_lossy().to_ascii_lowercase();
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    for seg in lower.split(['/', '\\']).filter(|s| !s.is_empty()) {
         if seg == "onedrive"
             || seg.starts_with("onedrive - ")
             || seg == "onedriveconsumer"

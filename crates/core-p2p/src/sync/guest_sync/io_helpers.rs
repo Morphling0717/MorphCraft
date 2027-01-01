@@ -5,8 +5,9 @@ use std::path::Path;
 
 use core_db::{Database, InstanceComponentRow};
 use core_installer::{
-    LoaderKind, ModdedInstanceSpec, UID_FABRIC, UID_FORGE, UID_LITELOADER, UID_MINECRAFT,
-    UID_NEOFORGE, UID_OPTIFINE, UID_QUILT,
+    LoaderKind, ModdedInstanceSpec, PRIORITY_LITELOADER, PRIORITY_LOADER, PRIORITY_MC,
+    PRIORITY_OPTIFINE, UID_FABRIC, UID_FORGE, UID_LITELOADER, UID_MINECRAFT, UID_NEOFORGE,
+    UID_OPTIFINE, UID_QUILT,
 };
 use core_storage::{
     ParsedBlobMetadata, ingest_file_into_cas_with_provenance_and_pin, parse_archive_metadata,
@@ -99,6 +100,26 @@ pub(super) async fn fetch_file_via_p2p_chunks(
         .read(true)
         .open(staged_path)
         .map_err(|e| AppError::io("打开联机暂存分块文件", e))?;
+
+    let mut hasher = Sha256::new();
+    if offset > 0 {
+        file.seek(SeekFrom::Start(0))
+            .map_err(|e| AppError::io("读取已缓存联机分块前缀", e))?;
+        let mut buf = [0u8; 64 * 1024];
+        let mut hashed_prefix = 0u64;
+        while hashed_prefix < offset {
+            let to_read = ((offset - hashed_prefix) as usize).min(buf.len());
+            let n = file
+                .read(&mut buf[..to_read])
+                .map_err(|e| AppError::io("读取联机暂存分块前缀", e))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            hashed_prefix += n as u64;
+        }
+        offset = hashed_prefix;
+    }
     file.seek(SeekFrom::Start(offset))
         .map_err(|e| AppError::io("定位联机暂存文件偏移", e))?;
 
@@ -126,30 +147,17 @@ pub(super) async fn fetch_file_via_p2p_chunks(
                 entry.relative_path
             )));
         }
+        hasher.update(&chunk);
         file.write_all(&chunk)
             .map_err(|e| AppError::io("写入联机分块数据", e))?;
         offset += chunk.len() as u64;
     }
     file.sync_data()
         .map_err(|e| AppError::io("落盘联机分块文件", e))?;
+    drop(file);
 
-    file.seek(SeekFrom::Start(0))
-        .map_err(|e| AppError::io("重置联机暂存文件读取指针", e))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    let mut total_read = 0u64;
-    loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| AppError::io("校验联机暂存文件 SHA-256", e))?;
-        if n == 0 {
-            break;
-        }
-        total_read += n as u64;
-        hasher.update(&buf[..n]);
-    }
     let actual_sha256 = hex::encode(hasher.finalize());
-    if total_read != entry.file_size || !actual_sha256.eq_ignore_ascii_case(&entry.sha256) {
+    if offset != entry.file_size || !actual_sha256.eq_ignore_ascii_case(&entry.sha256) {
         let _ = fs::remove_file(staged_path);
         return Err(AppError::Validation(format!(
             "安全沙箱拦截：文件 {} 的 SHA-256 校验不匹配，已自动丢弃（期望 {}，实际 {}）。",
@@ -259,6 +267,7 @@ pub(super) fn build_modded_spec_from_manifest(
         "quilt" => LoaderKind::Quilt,
         "forge" => LoaderKind::Forge,
         "neoforge" => LoaderKind::NeoForge,
+        "optifine" => LoaderKind::OptiFine,
         "liteloader" => LoaderKind::LiteLoader,
         _ => LoaderKind::Vanilla,
     };
@@ -272,12 +281,21 @@ pub(super) fn build_modded_spec_from_manifest(
         .iter()
         .find(|c| c.enabled && c.uid == UID_LITELOADER)
         .map(|c| c.version.clone());
+    let primary_version =
+        manifest
+            .primary_loader_version
+            .clone()
+            .or_else(|| match primary_loader {
+                LoaderKind::OptiFine => optifine_version.clone(),
+                LoaderKind::LiteLoader => liteloader_version.clone(),
+                _ => None,
+            });
 
     ModdedInstanceSpec {
         name: name.to_string(),
         mc_version: manifest.mc_version.clone(),
         primary_loader,
-        primary_version: manifest.primary_loader_version.clone(),
+        primary_version,
         optifine_version,
         liteloader_version,
     }
@@ -305,14 +323,14 @@ pub(super) fn build_component_rows_from_manifest(
         })
         .map(|(idx, c)| {
             let (name, priority, important) = match c.uid.as_str() {
-                UID_MINECRAFT => ("Minecraft", 10, true),
-                UID_FABRIC => ("Fabric Loader", 20, true),
-                UID_QUILT => ("Quilt Loader", 20, true),
-                UID_FORGE => ("Forge", 20, true),
-                UID_NEOFORGE => ("NeoForge", 20, true),
-                UID_OPTIFINE => ("OptiFine", 30, false),
-                UID_LITELOADER => ("LiteLoader", 35, false),
-                _ => ("Component", 50 + idx as i64, false),
+                UID_MINECRAFT => ("Minecraft", PRIORITY_MC, true),
+                UID_OPTIFINE => ("OptiFine", PRIORITY_OPTIFINE, false),
+                UID_FABRIC => ("Fabric Loader", PRIORITY_LOADER, true),
+                UID_QUILT => ("Quilt Loader", PRIORITY_LOADER, true),
+                UID_FORGE => ("Forge", PRIORITY_LOADER, true),
+                UID_NEOFORGE => ("NeoForge", PRIORITY_LOADER, true),
+                UID_LITELOADER => ("LiteLoader", PRIORITY_LITELOADER, false),
+                _ => ("Component", PRIORITY_LITELOADER + 1000 + idx as i64, false),
             };
             InstanceComponentRow {
                 instance_id: instance_id.to_string(),

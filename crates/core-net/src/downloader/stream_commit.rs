@@ -342,7 +342,7 @@ impl NetClient {
         }
 
         if let Some(acc) = accumulator.as_mut() {
-            acc.flush();
+            acc.finish();
         }
         Ok(())
     }

@@ -9,10 +9,6 @@ use super::selector::safe_join_under;
 /// Hard upper bound for extracted JDK/JRE archives (1.5 GiB) to block decompression bombs.
 const MAX_JAVA_EXTRACT_BYTES: u64 = 1_536 * 1024 * 1024;
 
-pub fn extract_zip_safe(archive_path: &Path, dst_root: &Path) -> AppResult<()> {
-    extract_zip_safe_cancellable(archive_path, dst_root, None)
-}
-
 pub fn extract_zip_safe_cancellable(
     archive_path: &Path,
     dst_root: &Path,

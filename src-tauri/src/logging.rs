@@ -1,6 +1,8 @@
+use std::fs;
 use std::path::Path;
 
 use tracing_appender::non_blocking::WorkerGuard;
+use tracing_appender::rolling::{Builder as RollingBuilder, Rotation};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -8,8 +10,15 @@ use tracing_subscriber::util::SubscriberInitExt;
 /// Initializes daily rolling file logs under `<data_dir>/logs/morphcraft.log.YYYY-MM-DD`
 /// alongside stderr output, plus a panic hook so fatal crashes are persisted to disk.
 pub fn init_logging(logs_dir: &Path) -> WorkerGuard {
-    let file_appender = tracing_appender::rolling::daily(logs_dir, "morphcraft.log");
-    let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
+    let _ = fs::create_dir_all(logs_dir);
+    let (non_blocking, guard) = match RollingBuilder::new()
+        .rotation(Rotation::DAILY)
+        .filename_prefix("morphcraft.log")
+        .build(logs_dir)
+    {
+        Ok(file_appender) => tracing_appender::non_blocking(file_appender),
+        Err(_) => tracing_appender::non_blocking(std::io::sink()),
+    };
 
     let env_filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,sqlx=warn,tauri=info"));

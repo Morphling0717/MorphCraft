@@ -3,6 +3,7 @@
 
 pub mod parser;
 pub mod redactor;
+mod redactor_helpers;
 pub mod uploader;
 
 pub use parser::{ParsedLogEvent, StreamLogParser, classify_plain_line, is_potential_log4j_start};

@@ -24,6 +24,7 @@ pub(crate) const MS_TOKEN_URL: &str =
     "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
 pub(crate) const XBL_AUTH_URL: &str = "https://user.auth.xboxlive.com/user/authenticate";
 pub(crate) const XSTS_AUTH_URL: &str = "https://xsts.auth.xboxlive.com/xsts/authorize";
+pub(crate) const MC_LAUNCHER_LOGIN_URL: &str = "https://api.minecraftservices.com/launcher/login";
 pub(crate) const MC_XBOX_LOGIN_URL: &str =
     "https://api.minecraftservices.com/authentication/login_with_xbox";
 pub(crate) const MC_ENTITLEMENTS_MCSTORE_URL: &str =
@@ -44,17 +45,39 @@ pub struct MicrosoftDeviceCodeChallenge {
     pub message: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub(crate) struct MsTokenResponse {
     pub(crate) access_token: String,
     pub(crate) refresh_token: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+impl std::fmt::Debug for MsTokenResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MsTokenResponse")
+            .field("access_token", &"[REDACTED]")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 pub(crate) struct StoredMsTokens {
     pub(crate) ms_refresh_token: String,
     pub(crate) mc_access_token: String,
     pub(crate) mc_expires_at_ms: u64,
+}
+
+impl std::fmt::Debug for StoredMsTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredMsTokens")
+            .field("ms_refresh_token", &"[REDACTED]")
+            .field("mc_access_token", &"[REDACTED]")
+            .field("mc_expires_at_ms", &self.mc_expires_at_ms)
+            .finish()
+    }
 }
 
 pub(crate) async fn read_auth_text(resp: reqwest::Response, ctx: &str) -> AppResult<String> {

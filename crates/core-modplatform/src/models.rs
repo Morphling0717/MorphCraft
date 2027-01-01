@@ -111,6 +111,8 @@ pub struct PlatformProjectSummaryDto {
     pub summary: String,
     pub zh_summary: Option<String>,
     pub icon_url: Option<String>,
+    #[serde(default)]
+    pub cached_icon_media_key: Option<String>,
     pub downloads: SafeJsUint,
     pub categories: Vec<String>,
     pub loaders: Vec<String>,
@@ -211,6 +213,14 @@ pub struct ResourceInstallPlanDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct ProjectInspectionDto {
+    pub versions: Vec<PlatformVersionDto>,
+    pub recommended_version_id: Option<String>,
+    pub default_install_plan: Option<ResourceInstallPlanDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct InstallPlatformResourceReq {
     pub instance_id: String,
     pub platform: PlatformSource,
@@ -219,6 +229,24 @@ pub struct InstallPlatformResourceReq {
     pub version_id: String,
     pub include_dependencies: bool,
     pub replace_existing_relative_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchResourceSelectionItem {
+    pub platform: PlatformSource,
+    pub project_id: String,
+    pub title_hint: Option<String>,
+    pub version_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallBatchPlatformResourcesReq {
+    pub instance_id: String,
+    pub kind: ResourceKind,
+    pub items: Vec<BatchResourceSelectionItem>,
+    pub include_dependencies: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

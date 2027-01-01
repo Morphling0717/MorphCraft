@@ -219,27 +219,49 @@ mod win32_impl {
     }
 
     struct HwndSearchCtx {
-        target_pid: u32,
+        allowed_pids: Vec<u32>,
         found_main_hwnd: HWND,
     }
 
+    fn collect_descendant_java_pids(root_pid: u32) -> Vec<u32> {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let mut allowed = vec![root_pid];
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        let root = Pid::from_u32(root_pid);
+        for (pid, proc_ref) in sys.processes() {
+            if proc_ref.parent() == Some(root) {
+                allowed.push(pid.as_u32());
+            }
+        }
+        allowed
+    }
+
     unsafe extern "system" fn enum_mc_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let ctx = unsafe { &mut *(lparam as *mut HwndSearchCtx) };
-        let mut win_pid: u32 = 0;
-        unsafe { GetWindowThreadProcessId(hwnd, &mut win_pid) };
-        if win_pid != ctx.target_pid || unsafe { IsWindowVisible(hwnd) } == 0 {
+        if unsafe { IsWindowVisible(hwnd) } == 0 {
+            return TRUE;
+        }
+        let mut class_buf = [0u16; 64];
+        let len = unsafe { GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32) };
+        if len <= 0 {
+            return TRUE;
+        }
+        let class_name = OsString::from_wide(&class_buf[..len as usize]);
+        let cls = class_name.to_string_lossy();
+        if cls != "GLFW30" && cls != "LWJGL" {
             return TRUE;
         }
 
-        let mut class_buf = [0u16; 64];
-        let len = unsafe { GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32) };
-        if len > 0 {
-            let class_name = OsString::from_wide(&class_buf[..len as usize]);
-            let cls = class_name.to_string_lossy();
-            if cls == "GLFW30" || cls == "LWJGL" {
-                ctx.found_main_hwnd = hwnd;
-                return 0;
-            }
+        let ctx = unsafe { &mut *(lparam as *mut HwndSearchCtx) };
+        let mut win_pid: u32 = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut win_pid) };
+        if ctx.allowed_pids.contains(&win_pid) {
+            ctx.found_main_hwnd = hwnd;
+            return 0;
         }
         TRUE
     }
@@ -247,11 +269,20 @@ mod win32_impl {
     pub async fn watch_and_bind_game_window(game_pid: u32, guard: &ImeSessionGuard) {
         let mut last_bound_hwnd: usize = 0;
         let mut stable_ticks = 0u8;
+        let mut allowed_pids = vec![game_pid];
 
-        for step in 0..45 {
+        // Poll up to ~10 minutes (305 steps) so heavy 400-mod packs still bind cleanly;
+        // `guardian` aborts this task the instant the game process exits.
+        for step in 0..305u32 {
+            if step == 2 || (step > 0 && step.is_multiple_of(8) && last_bound_hwnd == 0) {
+                allowed_pids =
+                    tokio::task::spawn_blocking(move || collect_descendant_java_pids(game_pid))
+                        .await
+                        .unwrap_or_else(|_| vec![game_pid]);
+            }
             let found = unsafe {
                 let mut ctx = HwndSearchCtx {
-                    target_pid: game_pid,
+                    allowed_pids: allowed_pids.clone(),
                     found_main_hwnd: std::ptr::null_mut(),
                 };
                 EnumWindows(Some(enum_mc_window_proc), &mut ctx as *mut _ as LPARAM);

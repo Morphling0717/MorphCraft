@@ -20,6 +20,7 @@ const PLATFORM_TIMEOUT: Duration = Duration::from_secs(12);
 pub struct ModrinthClient<'a> {
     net: &'a NetClient,
     api_base_override: Option<String>,
+    dual_bases_override: Option<(String, String)>,
 }
 
 impl<'a> ModrinthClient<'a> {
@@ -27,6 +28,7 @@ impl<'a> ModrinthClient<'a> {
         Self {
             net,
             api_base_override: None,
+            dual_bases_override: None,
         }
     }
 
@@ -34,10 +36,40 @@ impl<'a> ModrinthClient<'a> {
         Self {
             net,
             api_base_override: Some(base_url.into().trim_end_matches('/').to_string()),
+            dual_bases_override: None,
+        }
+    }
+
+    /// Creates a client routing `[MCIM, Official]` to explicit base URLs (for deterministic
+    /// dual-upstream network chaos testing without mutating global DNS/hosts).
+    pub fn with_dual_bases(
+        net: &'a NetClient,
+        mcim_base: impl Into<String>,
+        official_base: impl Into<String>,
+    ) -> Self {
+        Self {
+            net,
+            api_base_override: None,
+            dual_bases_override: Some((
+                mcim_base.into().trim_end_matches('/').to_string(),
+                official_base.into().trim_end_matches('/').to_string(),
+            )),
         }
     }
 
     fn build_candidates(&self, path_and_query: &str) -> Vec<CandidateUrl> {
+        if let Some((mcim, official)) = &self.dual_bases_override {
+            return vec![
+                CandidateUrl {
+                    url: format!("{mcim}{path_and_query}"),
+                    pool: core_net::UpstreamPool::Mcim,
+                },
+                CandidateUrl {
+                    url: format!("{official}{path_and_query}"),
+                    pool: core_net::UpstreamPool::Official,
+                },
+            ];
+        }
         if let Some(base) = &self.api_base_override {
             return vec![CandidateUrl {
                 url: format!("{base}{path_and_query}"),
@@ -122,6 +154,7 @@ impl<'a> ModrinthClient<'a> {
                         .icon_url
                         .filter(|s| !s.trim().is_empty())
                         .map(|s| rewrite_icon_url_for_mirror(&s, pref)),
+                    cached_icon_media_key: None,
                     downloads: SafeJsUint::new_saturating(h.downloads),
                     categories: h.categories,
                     loaders: extract_loaders_from_categories(&h.display_categories),
@@ -163,6 +196,7 @@ impl<'a> ModrinthClient<'a> {
                 .icon_url
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| rewrite_icon_url_for_mirror(&s, self.net.mirror_preference())),
+            cached_icon_media_key: None,
             downloads: SafeJsUint::new_saturating(p.downloads),
             categories: p.categories,
             loaders: p.loaders,
@@ -259,6 +293,62 @@ impl<'a> ModrinthClient<'a> {
 
     pub fn mirror_preference(&self) -> MirrorPreference {
         self.net.mirror_preference()
+    }
+
+    pub(crate) fn cache_scope(&self) -> String {
+        if let Some((mcim, off)) = &self.dual_bases_override {
+            format!("dual:{mcim}|{off}")
+        } else if let Some(base) = &self.api_base_override {
+            format!("base:{base}")
+        } else {
+            format!("prod:{:?}", self.net.mirror_preference())
+        }
+    }
+
+    /// Batch lookup of Modrinth project icon URLs (`GET /v2/projects?ids=[...]`),
+    /// routed through domestic `MCIM` mirror first under `SmartDomestic`.
+    pub async fn get_project_icons_batch(
+        &self,
+        project_ids: &[String],
+    ) -> AppResult<HashMap<String, Option<String>>> {
+        if project_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        #[derive(Deserialize)]
+        struct MrProjectIconStub {
+            id: String,
+            #[serde(default)]
+            slug: String,
+            #[serde(default)]
+            icon_url: Option<String>,
+        }
+
+        let pref = self.net.mirror_preference();
+        let mut out = HashMap::with_capacity(project_ids.len());
+        for chunk in project_ids.chunks(60) {
+            let ids_json = serde_json::to_string(chunk)?;
+            let mut url = Url::parse("https://api.modrinth.com/v2/projects")
+                .map_err(|e| AppError::Internal(format!("构造 Modrinth 批量项目 URL 失败: {e}")))?;
+            url.query_pairs_mut().append_pair("ids", &ids_json);
+            let path_and_query = format!("/projects?{}", url.query().unwrap_or_default());
+            let candidates = self.build_candidates(&path_and_query);
+            let list: Vec<MrProjectIconStub> = self
+                .net
+                .fetch_json_with_headers(&candidates, &[], PLATFORM_TIMEOUT)
+                .await?;
+            for item in list {
+                let clean_icon = item
+                    .icon_url
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| rewrite_icon_url_for_mirror(&s, pref));
+                if !item.slug.is_empty() {
+                    out.insert(item.slug.to_ascii_lowercase(), clean_icon.clone());
+                }
+                out.insert(item.id, clean_icon);
+            }
+        }
+        Ok(out)
     }
 }
 

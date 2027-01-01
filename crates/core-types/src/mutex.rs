@@ -128,6 +128,13 @@ impl InstanceLockManager {
         }
         None
     }
+
+    /// Evicts an idle lock slot after an instance is deleted so `locks` never retains deleted IDs.
+    pub fn remove_instance_slot(&self, instance_id: &str) {
+        self.locks.remove_if(instance_id, |_, slot| {
+            Arc::strong_count(slot) == 1 && slot.lock().is_none()
+        });
+    }
 }
 
 #[cfg(test)]

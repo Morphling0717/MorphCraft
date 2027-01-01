@@ -9,6 +9,26 @@ export type CampStationId =
 
 export type CharacterPoseMode = "walk" | "run" | "idle";
 
+export type CampDimension = "overworld" | "nether";
+
+export type PortalTransitionPhase =
+  | "idle"
+  | "entering-dive"
+  | "entering-clear"
+  | "exiting";
+
+export interface PortalTransitionState {
+  phase: PortalTransitionPhase;
+  startedAtMs: number;
+  seq: number;
+}
+
+export interface SkinPreviewOverride {
+  skinDataUrl: string;
+  capeDataUrl: string | null;
+  slimArms: boolean;
+}
+
 export interface ProjectedStationAnchor {
   id: CampStationId;
   x: number;
@@ -39,7 +59,8 @@ interface CampState {
   introPlaying: boolean;
   introRunId: number;
   campDaylight: boolean;
-  chromePinned: boolean;
+  campDimension: CampDimension;
+  portalTransition: PortalTransitionState;
   hoveredStation: CampStationId | null;
   stationAnchors: Record<CampStationId, ProjectedStationAnchor>;
   characterPose: CharacterPoseMode;
@@ -49,12 +70,22 @@ interface CampState {
   skinSpinSeq: number;
   launchLeapSeq: number;
   pokeSeq: number;
+  chestRummageSeq: number;
+  texturesSourceKey: string;
+  fallbackItemsSeq: number;
+  fallbackItemIcons: Record<string, string>;
+  blockTextures: Record<string, string>;
+  previewSkinOverride: SkinPreviewOverride | null;
 
   completeIntro: () => void;
   skipIntro: () => void;
   replayIntro: () => void;
   toggleCampDaylight: () => void;
-  toggleChromePinned: () => void;
+  setCampDimension: (dim: CampDimension) => void;
+  setPortalTransitionPhase: (phase: PortalTransitionPhase) => void;
+  beginPortalEnter: (reducedMotion: boolean) => void;
+  beginPortalExit: (reducedMotion: boolean) => void;
+  skipPortalTransition: (targetDim: CampDimension) => void;
   setHoveredStation: (station: CampStationId | null) => void;
   setStationAnchors: (anchors: Record<CampStationId, ProjectedStationAnchor>) => void;
   setCharacterPose: (pose: CharacterPoseMode) => void;
@@ -64,6 +95,15 @@ interface CampState {
   triggerSkinSpin: () => void;
   triggerLaunchLeap: () => void;
   triggerPoke: () => void;
+  triggerChestRummage: () => void;
+  setFallbackItemIcons: (
+    items: readonly { id: string; dataUrl: string }[],
+  ) => void;
+  setBlockTextures: (
+    blocks: readonly { id: string; dataUrl: string }[],
+    sourceKey?: string,
+  ) => void;
+  setPreviewSkinOverride: (override: SkinPreviewOverride | null) => void;
 }
 
 const INITIAL_ANCHORS: Record<CampStationId, ProjectedStationAnchor> = {
@@ -81,7 +121,8 @@ export const useCampStore = create<CampState>((set) => ({
   introRunId: 1,
   campDaylight:
     typeof window !== "undefined" ? loadInitialCampDaylight() : false,
-  chromePinned: false,
+  campDimension: "overworld",
+  portalTransition: { phase: "idle", startedAtMs: 0, seq: 0 },
   hoveredStation: null,
   stationAnchors: INITIAL_ANCHORS,
   characterPose: "walk",
@@ -91,6 +132,12 @@ export const useCampStore = create<CampState>((set) => ({
   skinSpinSeq: 0,
   launchLeapSeq: 0,
   pokeSeq: 0,
+  chestRummageSeq: 0,
+  texturesSourceKey: "boot",
+  fallbackItemsSeq: 0,
+  fallbackItemIcons: {},
+  blockTextures: {},
+  previewSkinOverride: null,
 
   completeIntro: () => set({ introPlaying: false }),
   skipIntro: () => set({ introPlaying: false }),
@@ -113,7 +160,85 @@ export const useCampStore = create<CampState>((set) => ({
       return { campDaylight: next };
     }),
 
-  toggleChromePinned: () => set((s) => ({ chromePinned: !s.chromePinned })),
+  setCampDimension: (dim) => {
+    if (typeof document !== "undefined") {
+      document.body.setAttribute("data-camp-dimension", dim);
+    }
+    set({ campDimension: dim });
+  },
+
+  setPortalTransitionPhase: (phase) =>
+    set((s) => ({
+      portalTransition: { ...s.portalTransition, phase },
+    })),
+
+  beginPortalEnter: (reducedMotion) =>
+    set((s) => {
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      if (reducedMotion) {
+        if (typeof document !== "undefined") {
+          document.body.setAttribute("data-camp-dimension", "nether");
+        }
+        return {
+          campDimension: "nether",
+          portalTransition: {
+            phase: "entering-clear",
+            startedAtMs: now,
+            seq: s.portalTransition.seq + 1,
+          },
+        };
+      }
+      return {
+        portalTransition: {
+          phase: "entering-dive",
+          startedAtMs: now,
+          seq: s.portalTransition.seq + 1,
+        },
+      };
+    }),
+
+  beginPortalExit: (reducedMotion) =>
+    set((s) => {
+      if (s.campDimension === "overworld" && s.portalTransition.phase === "idle") {
+        return s;
+      }
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      if (reducedMotion) {
+        if (typeof document !== "undefined") {
+          document.body.setAttribute("data-camp-dimension", "overworld");
+        }
+        return {
+          campDimension: "overworld",
+          portalTransition: {
+            phase: "idle",
+            startedAtMs: 0,
+            seq: s.portalTransition.seq + 1,
+          },
+        };
+      }
+      return {
+        portalTransition: {
+          phase: "exiting",
+          startedAtMs: now,
+          seq: s.portalTransition.seq + 1,
+        },
+      };
+    }),
+
+  skipPortalTransition: (targetDim) => {
+    if (typeof document !== "undefined") {
+      document.body.setAttribute("data-camp-dimension", targetDim);
+    }
+    set((s) => ({
+      campDimension: targetDim,
+      portalTransition: {
+        phase: "idle",
+        startedAtMs: 0,
+        seq: s.portalTransition.seq + 1,
+      },
+    }));
+  },
+
   setHoveredStation: (station) => set({ hoveredStation: station }),
   setStationAnchors: (anchors) => set({ stationAnchors: anchors }),
   setCharacterPose: (pose) => set({ characterPose: pose }),
@@ -137,4 +262,45 @@ export const useCampStore = create<CampState>((set) => ({
   triggerLaunchLeap: () =>
     set((s) => ({ launchLeapSeq: s.launchLeapSeq + 1 })),
   triggerPoke: () => set((s) => ({ pokeSeq: s.pokeSeq + 1 })),
+  triggerChestRummage: () =>
+    set((s) => ({ chestRummageSeq: s.chestRummageSeq + 1 })),
+  setFallbackItemIcons: (items) =>
+    set((s) => {
+      if (items.length === 0) return s;
+      const next: Record<string, string> = { ...s.fallbackItemIcons };
+      let changed = false;
+      for (const it of items) {
+        if (next[it.id] !== it.dataUrl) {
+          next[it.id] = it.dataUrl;
+          changed = true;
+        }
+      }
+      return changed
+        ? {
+            fallbackItemIcons: next,
+            fallbackItemsSeq: s.fallbackItemsSeq + 1,
+          }
+        : s;
+    }),
+  setBlockTextures: (blocks, sourceKey) =>
+    set((s) => {
+      const nextSource = sourceKey ?? s.texturesSourceKey;
+      if (blocks.length === 0) {
+        return nextSource !== s.texturesSourceKey
+          ? { texturesSourceKey: nextSource }
+          : s;
+      }
+      const next: Record<string, string> = { ...s.blockTextures };
+      let changed = nextSource !== s.texturesSourceKey;
+      for (const b of blocks) {
+        if (next[b.id] !== b.dataUrl) {
+          next[b.id] = b.dataUrl;
+          changed = true;
+        }
+      }
+      return changed
+        ? { blockTextures: next, texturesSourceKey: nextSource }
+        : s;
+    }),
+  setPreviewSkinOverride: (override) => set({ previewSkinOverride: override }),
 }));

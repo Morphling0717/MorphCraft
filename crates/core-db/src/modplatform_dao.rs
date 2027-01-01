@@ -41,7 +41,7 @@ impl Database {
              ORDER BY relative_path ASC",
         )
         .bind(instance_id)
-        .fetch_all(self.pool())
+        .fetch_all(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -87,53 +87,6 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         }
 
-        tx.commit()
-            .await
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        Ok(())
-    }
-
-    pub async fn upsert_override_baseline(&self, row: &OverrideBaselineRow) -> AppResult<()> {
-        let mut tx = self.begin_immediate().await?;
-        sqlx::query(
-            "INSERT INTO instance_override_baselines
-             (instance_id, relative_path, pack_version_id, baseline_sha256, file_size, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?)
-             ON CONFLICT(instance_id, relative_path) DO UPDATE SET
-              pack_version_id = excluded.pack_version_id,
-              baseline_sha256 = excluded.baseline_sha256,
-              file_size = excluded.file_size,
-              updated_at = excluded.updated_at",
-        )
-        .bind(&row.instance_id)
-        .bind(&row.relative_path)
-        .bind(&row.pack_version_id)
-        .bind(&row.baseline_sha256)
-        .bind(row.file_size)
-        .bind(row.updated_at)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| AppError::Database(e.to_string()))?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        Ok(())
-    }
-
-    pub async fn delete_override_baseline(
-        &self,
-        instance_id: &str,
-        relative_path: &str,
-    ) -> AppResult<()> {
-        let mut tx = self.begin_immediate().await?;
-        sqlx::query(
-            "DELETE FROM instance_override_baselines WHERE instance_id = ? AND relative_path = ?",
-        )
-        .bind(instance_id)
-        .bind(relative_path)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| AppError::Database(e.to_string()))?;
         tx.commit()
             .await
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -258,7 +211,7 @@ impl Database {
         let exists: i64 = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM install_jobs WHERE state IN ('running', 'canceling'))",
         )
-        .fetch_one(self.pool())
+        .fetch_one(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(exists != 0)

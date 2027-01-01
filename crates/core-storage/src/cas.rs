@@ -31,6 +31,7 @@ pub async fn hold_cas_gc_read_guard() -> tokio::sync::RwLockReadGuard<'static, (
 /// Scoped `install_jobs` pin guard that registers a transient `"running"` install job so blobs
 /// ingested with `Some(pin.job_id())` are pinned in `install_job_blob_refs` (`ON DELETE RESTRICT`)
 /// and protected against concurrent `gc_cas_blobs(0)` until `finish` is called.
+#[must_use = "ScopedInstallJobPin must be held until installation completes and finalized via .finish()"]
 #[derive(Debug)]
 pub struct ScopedInstallJobPin {
     job_id: String,
@@ -84,7 +85,24 @@ use crate::linker::{
 use crate::murmur2::{StreamedFileHashes, copy_and_hash_file_streaming};
 
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+const JPEG_MAGIC: &[u8; 3] = b"\xFF\xD8\xFF";
 const MAX_ICON_BYTES: usize = 2 * 1024 * 1024;
+
+/// Strictly detects safe binary raster icon MIME types (`PNG`, `JPEG`, `GIF`, `WebP`) from
+/// leading magic bytes. Rejects `SVG`, `HTML`, scripts, and malformed binary data.
+pub fn detect_raster_icon_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(PNG_MAGIC) {
+        Some("image/png")
+    } else if bytes.starts_with(JPEG_MAGIC) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct ParsedBlobMetadata {
@@ -133,7 +151,7 @@ pub fn icon_path_for_sha1(store_dir: &Path, icon_sha1: &str) -> PathBuf {
     store_dir.join("icons").join(format!("{icon_sha1}.png"))
 }
 
-/// Loads a cached PNG icon as a CSP-safe `data:image/png;base64,...` URI.
+/// Loads a cached raster icon as a CSP-safe `data:image/*;base64,...` URI.
 /// Strictly validates `icon_sha1` as 40 ASCII hex characters to prevent path traversal.
 pub fn load_icon_data_uri(store_dir: &Path, icon_sha1: Option<&str>) -> Option<String> {
     let sha1 = icon_sha1?.trim();
@@ -142,18 +160,19 @@ pub fn load_icon_data_uri(store_dir: &Path, icon_sha1: Option<&str>) -> Option<S
     }
     let path = icon_path_for_sha1(store_dir, sha1);
     let bytes = fs::read(&path).ok()?;
-    if bytes.len() > MAX_ICON_BYTES || !bytes.starts_with(PNG_MAGIC) {
+    if bytes.len() > MAX_ICON_BYTES {
         return None;
     }
-    Some(format!(
-        "data:image/png;base64,{}",
-        BASE64_STD.encode(&bytes)
-    ))
+    let mime = detect_raster_icon_mime(&bytes)?;
+    Some(format!("data:{mime};base64,{}", BASE64_STD.encode(&bytes)))
 }
 
-/// Saves PNG icon bytes into `store/icons/<sha1>.png` after verifying the PNG magic header and size cap.
+/// Saves verified raster icon bytes (`PNG` / `JPEG` / `GIF` / `WebP`) into `store/icons/<sha1>.png`
+/// after verifying the binary magic header and size cap.
 pub fn store_icon_png(store_dir: &Path, png_bytes: &[u8]) -> Option<String> {
-    if png_bytes.is_empty() || png_bytes.len() > MAX_ICON_BYTES || !png_bytes.starts_with(PNG_MAGIC)
+    if png_bytes.is_empty()
+        || png_bytes.len() > MAX_ICON_BYTES
+        || detect_raster_icon_mime(png_bytes).is_none()
     {
         return None;
     }
@@ -228,6 +247,34 @@ pub async fn ingest_file_into_cas_with_provenance_and_pin(
     upstream_source: &str,
     upstream_project_id: Option<&str>,
     upstream_file_id: Option<&str>,
+    pin_job_id: Option<&str>,
+) -> AppResult<(CasBlobRow, StreamedFileHashes)> {
+    ingest_file_into_cas_with_provenance_uris_and_pin(
+        db,
+        paths,
+        src_path,
+        parsed,
+        upstream_source,
+        upstream_project_id,
+        upstream_file_id,
+        &[],
+        pin_job_id,
+    )
+    .await
+}
+
+/// Same as `ingest_file_into_cas_with_provenance_and_pin`, additionally persisting source `uris`
+/// inside the exact same single SQLite `BEGIN IMMEDIATE` transaction.
+#[allow(clippy::too_many_arguments)]
+pub async fn ingest_file_into_cas_with_provenance_uris_and_pin(
+    db: &Database,
+    paths: &ResolvedAppPaths,
+    src_path: &Path,
+    parsed: ParsedBlobMetadata,
+    upstream_source: &str,
+    upstream_project_id: Option<&str>,
+    upstream_file_id: Option<&str>,
+    uris: &[String],
     pin_job_id: Option<&str>,
 ) -> AppResult<(CasBlobRow, StreamedFileHashes)> {
     // Hold shared CAS GC read lock across physical materialization AND SQLite upsert+pin so
@@ -335,7 +382,8 @@ pub async fn ingest_file_into_cas_with_provenance_and_pin(
         created_at: unix_timestamp_ms() as i64,
     };
 
-    db.upsert_cas_blob_and_pin_job(&row, pin_job_id).await?;
+    db.upsert_cas_blob_with_uris_and_pin_job(&row, uris, pin_job_id)
+        .await?;
     debug!(
         sha256 = %row.sha256,
         resource_type = %row.resource_type,
@@ -386,35 +434,48 @@ pub async fn gc_cas_blobs(
     let mut freed_bytes = 0u64;
     let mut skipped_pinned = 0u32;
 
+    let mut eligible: Vec<(String, i64)> = Vec::with_capacity(candidates.len());
     for (sha256, file_size) in candidates {
         // Never reclaim a blob still queued in a running instance's deferred mutation queue
         if pending_jsons.iter().any(|j| j.contains(&sha256)) {
             skipped_pinned += 1;
             continue;
         }
-        match db.delete_cas_blob_if_unreferenced(&sha256).await? {
-            true => {
-                let blob_file = blob_path_for_sha256(&paths.store_dir, &sha256);
-                let removed_ok = tokio::task::spawn_blocking(move || {
-                    if !blob_file.is_file() {
-                        return true;
-                    }
-                    let _ = unseal_file_writable(&blob_file);
-                    fs::remove_file(&blob_file).is_ok()
-                })
-                .await
-                .unwrap_or(false);
+        eligible.push((sha256, file_size));
+    }
 
-                if !removed_ok {
+    let eligible_shas: Vec<String> = eligible.iter().map(|(s, _)| s.clone()).collect();
+    let deleted_set = db
+        .delete_cas_blobs_if_unreferenced_batch(&eligible_shas)
+        .await?;
+
+    let mut physical_to_unlink = Vec::with_capacity(deleted_set.len());
+    for (sha256, file_size) in eligible {
+        if deleted_set.contains(&sha256) {
+            deleted_blobs += 1;
+            freed_bytes = freed_bytes.saturating_add(file_size.max(0) as u64);
+            physical_to_unlink.push((
+                sha256.clone(),
+                blob_path_for_sha256(&paths.store_dir, &sha256),
+            ));
+        } else {
+            skipped_pinned += 1;
+        }
+    }
+
+    if !physical_to_unlink.is_empty() {
+        let _ = tokio::task::spawn_blocking(move || {
+            for (sha256, blob_file) in physical_to_unlink {
+                if !blob_file.is_file() {
+                    continue;
+                }
+                let _ = unseal_file_writable(&blob_file);
+                if fs::remove_file(&blob_file).is_err() {
                     warn!(sha256 = %sha256, "Deleted cas_blobs row but failed to remove physical blob file");
                 }
-                deleted_blobs += 1;
-                freed_bytes = freed_bytes.saturating_add(file_size.max(0) as u64);
             }
-            false => {
-                skipped_pinned += 1;
-            }
-        }
+        })
+        .await;
     }
 
     if deleted_blobs > 0 {
@@ -461,10 +522,49 @@ pub async fn gc_cas_blobs(
         .await;
     }
 
+    // Best-effort sweep of crash-orphaned entries inside `store/.tmp/` older than 1 hour
+    let store_tmp_dir = paths.store_dir.join(".tmp");
+    let _ = tokio::task::spawn_blocking(move || {
+        sweep_stale_store_tmp_entries(&store_tmp_dir, std::time::Duration::from_secs(3600));
+    })
+    .await;
+
     Ok(CasGcReport {
         inspected_candidates,
         deleted_blobs,
         freed_bytes: SafeJsUint::new_saturating(freed_bytes),
         skipped_pinned,
     })
+}
+
+fn sweep_stale_store_tmp_entries(dir: &Path, min_age: std::time::Duration) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let now_sys = std::time::SystemTime::now();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let is_stale = meta
+            .modified()
+            .or_else(|_| meta.created())
+            .ok()
+            .and_then(|t| now_sys.duration_since(t).ok())
+            .is_some_and(|age| age >= min_age);
+
+        if meta.is_dir() {
+            sweep_stale_store_tmp_entries(&path, min_age);
+            if is_stale {
+                let _ = fs::remove_dir(&path);
+            }
+        } else if is_stale {
+            let _ = unseal_file_writable(&path);
+            let _ = fs::remove_file(&path);
+        }
+    }
 }

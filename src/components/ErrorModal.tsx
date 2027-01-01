@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
-import { AlertOctagon, AlertTriangle, X } from "lucide-react";
+import { X } from "lucide-react";
+
 import { useModalEscape, useUiStore } from "../stores/uiStore";
+import { McSpriteIcon } from "./mc-icons/McSpriteIcon";
 
 export function ErrorModal() {
   const activeError = useUiStore((s) => s.activeError);
@@ -31,67 +33,64 @@ export function ErrorModal() {
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
+      className="pointer-events-auto fixed top-10 bottom-0 left-0 z-[90] flex items-center justify-center bg-black/55 p-4"
+      style={{ right: "var(--mc-hero-zone-w)" }}
       role="dialog"
       aria-modal="true"
     >
-      <div
-        className={`w-full max-w-lg rounded-2xl border bg-slate-900 p-6 shadow-2xl ${
-          isFriendlyNotice ? "border-amber-500/40" : "border-rose-500/40"
-        }`}
-      >
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-                isFriendlyNotice
-                  ? "bg-amber-500/15 text-amber-400"
-                  : "bg-rose-500/15 text-rose-400"
-              }`}
-            >
-              {isFriendlyNotice ? (
-                <AlertTriangle className="h-5 w-5" />
-              ) : (
-                <AlertOctagon className="h-5 w-5" />
-              )}
+      <div className="mc-slab w-full max-w-lg p-5 text-[#262626]">
+        <div className="flex items-start justify-between gap-3 border-b-2 border-[#555555] pb-2.5 shadow-[0_2px_0_0_#ffffff]">
+          <div className="flex items-center gap-2.5">
+            <div className="mc-face-slot flex h-9 w-9 shrink-0 items-center justify-center">
+              <McSpriteIcon
+                name={isFriendlyNotice ? "redstone_torch" : "barrier"}
+                size={20}
+              />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-semibold text-slate-100">{activeError.title}</h2>
-              </div>
+              <h2 className="text-sm font-black text-[#1a1a1a]">
+                {activeError.title}
+              </h2>
+              {geekMode && activeError.code && (
+                <div className="font-mono text-[10px] font-bold text-[#555555]">
+                  {activeError.code}
+                </div>
+              )}
             </div>
           </div>
           <button
             type="button"
             onClick={clearError}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            className="mc-chest-btn flex h-7 w-7 items-center justify-center"
             aria-label="关闭弹窗"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <p className="mt-4 text-sm leading-relaxed text-slate-200">{activeError.message}</p>
+        <div className="mc-chest-well mt-3.5 p-3 text-xs leading-relaxed font-bold text-[#1f1f1f]">
+          {activeError.message}
+        </div>
 
         {activeError.suggestion && (
-          <div className="mt-3 rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-3 text-xs text-emerald-200">
-            <span className="font-semibold">建议：</span>
+          <div className="mt-2.5 border-2 border-[#2a641c] bg-[#cfe6c8] p-2.5 text-xs font-bold text-[#194010]">
+            <span className="font-black">建议：</span>
             {activeError.suggestion}
           </div>
         )}
 
         {geekMode && activeError.technicalDetail && (
-          <pre className="mt-3 max-h-32 overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] text-slate-400">
+          <pre className="mc-chest-scrollbar mt-2.5 max-h-32 overflow-auto border-2 border-black bg-black p-2.5 font-mono text-[11px] text-[#e5e5e5]">
             {activeError.technicalDetail}
           </pre>
         )}
 
-        <div className="mt-5 flex justify-end">
+        <div className="mt-4 flex justify-end">
           <button
             ref={confirmButtonRef}
             type="button"
             onClick={clearError}
-            className="rounded-xl bg-slate-100 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-400"
+            className="mc-chest-btn mc-chest-btn-primary px-5 py-1.5 text-xs font-black"
           >
             确定
           </button>

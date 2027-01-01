@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { FileArchive, LayoutGrid, Plus, Search, Trash2, X } from "lucide-react";
+import { Plus, X } from "lucide-react";
 
 import type {
   InstanceDto_Serialize,
   InstanceVisualMediaDto_Serialize,
 } from "../bindings";
+import { McSpriteIcon } from "../components/mc-icons/McSpriteIcon";
 import { useCampStore } from "../stores/campStore";
 import { useModalEscape } from "../stores/uiStore";
 import { formatLoaderLabel } from "../utils/formatLabels";
@@ -23,12 +24,12 @@ interface HotbarCartridgeBarProps {
 
 function resolveLoaderBadge(loader: string): { tag: string; bg: string } {
   const lower = loader.toLowerCase();
-  if (lower.includes("neoforge")) return { tag: "NF", bg: "#d97706" };
-  if (lower.includes("forge")) return { tag: "FG", bg: "#ea580c" };
-  if (lower.includes("fabric")) return { tag: "FB", bg: "#10b981" };
+  if (lower.includes("neoforge")) return { tag: "NF", bg: "#c97a16" };
+  if (lower.includes("forge")) return { tag: "FG", bg: "#c95b1e" };
+  if (lower.includes("fabric")) return { tag: "FB", bg: "#3c8527" };
   if (lower.includes("optifine") || lower.includes("quilt"))
-    return { tag: "OF", bg: "#8b5cf6" };
-  return { tag: "MC", bg: "#22c55e" };
+    return { tag: "OF", bg: "#7c4eb8" };
+  return { tag: "MC", bg: "#3c8527" };
 }
 
 export function HotbarCartridgeBar({
@@ -49,7 +50,9 @@ export function HotbarCartridgeBar({
   const [vaultQuery, setVaultQuery] = useState("");
   const [bannerKey, setBannerKey] = useState(0);
 
-  useModalEscape("hotbar-vault", 72, vaultOpen, true, () => setVaultOpen(false));
+  useModalEscape("hotbar-vault", 72, vaultOpen, true, () =>
+    setVaultOpen(false),
+  );
 
   // Ensure the currently selected instance is always visible inside the 7 primary hotbar slots
   const hotbarSlots = useMemo(() => {
@@ -122,18 +125,18 @@ export function HotbarCartridgeBar({
           : "pointer-events-auto opacity-100"
       }`}
       style={{
-        left: "34%",
+        left: "calc((100vw - var(--mc-hero-zone-w) + 16px) / 2)",
         transform: introPlaying
           ? "translate(-50%, 14px)"
           : "translate(-50%, 0px)",
       }}
     >
-      {/* All-Versions Pixel Inventory Vault Popover (Slot 9 `[≡]`) */}
+      {/* Vanilla #C6C6C6 All-Versions Popover (Slot 9) */}
       {vaultOpen && (
-        <div className="mc-slab mb-3 w-[480px] max-w-[90vw] p-3">
-          <div className="mb-2.5 flex items-center justify-between gap-2 border-b-2 border-black/50 pb-2">
-            <span className="text-xs font-black tracking-wide">
-              全部游戏版本盒 ({instances.length})
+        <div className="mc-slab mb-3 w-[488px] max-w-[90vw] p-3">
+          <div className="mb-2.5 flex items-center justify-between gap-2 border-b-2 border-[#555555] pb-2 shadow-[0_2px_0_0_#ffffff]">
+            <span className="text-xs font-black tracking-wide text-[#262626]">
+              全部版本 ({instances.length})
             </span>
             <div className="flex items-center gap-1.5">
               <button
@@ -142,42 +145,42 @@ export function HotbarCartridgeBar({
                   setVaultOpen(false);
                   onOpenLocalModpack();
                 }}
-                className="mc-btn-3d inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold"
+                className="mc-chest-btn mc-chest-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold"
               >
-                <FileArchive className="h-3.5 w-3.5 text-amber-400" />
+                <McSpriteIcon name="hopper" size={14} />
                 <span>导入整合包</span>
               </button>
               <button
                 type="button"
                 onClick={() => setVaultOpen(false)}
-                className="mc-btn-3d flex h-6 w-6 items-center justify-center"
-                aria-label="关闭版本盒"
+                className="mc-chest-btn flex h-6 w-6 items-center justify-center"
+                aria-label="关闭"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
 
-          <div className="mc-slab-inset mb-2.5 flex items-center gap-2 px-2.5 py-1.5">
-            <Search className="h-3.5 w-3.5 text-white/45" />
+          <div className="mc-chest-input mb-2.5 flex items-center gap-2 px-2.5 py-1.5">
+            <McSpriteIcon name="spyglass" size={14} />
             <input
               type="text"
               value={vaultQuery}
               onChange={(e) => setVaultQuery(e.target.value)}
               placeholder="搜索版本名称、1.20.1、Fabric / Forge..."
-              className="w-full bg-transparent text-xs font-semibold outline-none placeholder:text-white/35"
+              className="w-full bg-transparent text-xs font-semibold text-white outline-none placeholder:text-[#9a9a9a]"
             />
           </div>
 
-          <div className="mc-scrollbar grid max-h-56 grid-cols-2 gap-2 overflow-y-auto pr-1">
+          <div className="mc-chest-scrollbar grid max-h-56 grid-cols-2 gap-2 overflow-y-auto pr-1">
             {filteredVault.map((inst, idx) => {
               const active = inst.id === selectedInstance?.id;
               const badge = resolveLoaderBadge(inst.primaryLoader);
               return (
                 <div
                   key={inst.id}
-                  className={`mc-slab-inset flex items-center justify-between gap-2 p-2 ${
-                    active ? "ring-2 ring-[var(--mc-accent)]" : ""
+                  className={`mc-chest-well flex items-center justify-between gap-2 p-2 ${
+                    active ? "!border-black !bg-[#a4b89f]" : ""
                   }`}
                 >
                   <button
@@ -189,16 +192,16 @@ export function HotbarCartridgeBar({
                     className="flex min-w-0 flex-1 items-center gap-2 text-left"
                   >
                     <span
-                      className="flex h-7 w-7 shrink-0 items-center justify-center border border-black font-mono text-[10px] font-black text-black"
+                      className="flex h-7 w-7 shrink-0 items-center justify-center border border-black font-mono text-[10px] font-black text-white"
                       style={{ backgroundColor: badge.bg }}
                     >
                       {badge.tag}
                     </span>
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-extrabold">
+                      <div className="truncate text-xs font-extrabold text-[#1a1a1a]">
                         {inst.name}
                       </div>
-                      <div className="truncate text-[10px] text-white/60">
+                      <div className="truncate text-[10px] font-semibold text-[#404040]">
                         #{idx + 1} · MC {inst.mcVersion}
                       </div>
                     </div>
@@ -211,9 +214,9 @@ export function HotbarCartridgeBar({
                         setVaultOpen(false);
                         onRequestDeleteInstance(inst.id);
                       }}
-                      className="p-1 text-white/40 transition hover:text-rose-400"
+                      className="p-1 opacity-75 transition hover:opacity-100"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <McSpriteIcon name="barrier" size={14} />
                     </button>
                   )}
                 </div>
@@ -223,20 +226,20 @@ export function HotbarCartridgeBar({
         </div>
       )}
 
-      {/* Classic Minecraft Hotbar Item Tooltip above the active cartridge */}
+      {/* Classic Minecraft Hotbar Item-Name Floating Text */}
       {selectedInstance && !vaultOpen && (
         <div
           key={bannerKey}
-          className="mc-hotbar-tooltip pointer-events-none mb-2 whitespace-nowrap border-2 border-black bg-black/82 px-3 py-1 text-xs font-extrabold tracking-wide text-white shadow-lg"
+          className="mc-hotbar-tooltip pointer-events-none mb-2 whitespace-nowrap bg-black/52 px-3 py-1 text-xs font-extrabold tracking-wide text-white"
         >
           <span>{selectedInstance.name}</span>
-          <span className="ml-2 text-[11px] font-semibold text-amber-300">
+          <span className="ml-2 text-[11px] font-bold text-[#ffff55]">
             MC {selectedInstance.mcVersion} · {selectedLoaderText}
           </span>
         </div>
       )}
 
-      {/* 9-Slot Minecraft Hotbar Cartridge Belt */}
+      {/* Authentic Vanilla widgets.png 9-Slot Hotbar */}
       <div
         onWheel={handleWheelCycle}
         className="mc-hotbar"
@@ -251,13 +254,13 @@ export function HotbarCartridgeBar({
                 key={`empty-slot-${slotNum}`}
                 type="button"
                 onClick={onOpenNewModal}
-                title={`空卡带槽 ${slotNum}（点击新建版本）`}
-                className="mc-hotbar-slot flex flex-col items-center justify-center opacity-55 hover:opacity-90"
+                title="新建版本"
+                className="mc-hotbar-slot flex flex-col items-center justify-center opacity-75 hover:opacity-100"
               >
-                <span className="absolute top-0.5 left-1 font-mono text-[9px] font-bold text-white/35">
+                <span className="absolute top-0.5 left-1 font-mono text-[9px] font-bold text-white/45">
                   {slotNum}
                 </span>
-                <Plus className="h-3.5 w-3.5 text-white/30" />
+                <Plus className="h-3.5 w-3.5 text-white/40" />
               </button>
             );
           }
@@ -280,14 +283,14 @@ export function HotbarCartridgeBar({
               }`}
             >
               <div className="flex w-full items-center justify-between">
-                <span className="font-mono text-[9px] font-black text-white/65">
+                <span className="font-mono text-[9px] font-black text-white/80 drop-shadow-[1px_1px_0_#000]">
                   {slotNum}
                 </span>
                 {inst.isRunning ? (
-                  <span className="h-2 w-2 animate-ping bg-emerald-400" />
+                  <span className="h-2 w-2 animate-ping bg-[#80ff20]" />
                 ) : (
                   <span
-                    className="px-1 font-mono text-[8px] font-black text-black"
+                    className="border border-black/70 px-1 font-mono text-[8px] font-black text-white"
                     style={{ backgroundColor: badge.bg }}
                   >
                     {badge.tag}
@@ -302,22 +305,17 @@ export function HotbarCartridgeBar({
                   className="mc-pixelated h-5 w-5 border border-black/60 object-cover"
                 />
               ) : (
-                <span
-                  className="flex h-5 w-5 items-center justify-center border border-black font-mono text-[9px] font-black text-black"
-                  style={{ backgroundColor: badge.bg }}
-                >
-                  {inst.mcVersion.split(".").slice(1).join(".") || "MC"}
-                </span>
+                <McSpriteIcon name="grass_block" size={20} />
               )}
 
-              <span className="w-full truncate text-center text-[9px] font-extrabold text-white/90">
+              <span className="w-full truncate text-center text-[9px] font-extrabold text-white drop-shadow-[1px_1px_0_#000]">
                 {inst.name}
               </span>
             </button>
           );
         })}
 
-        {/* Slot 8: Quick New Version (`+`) */}
+        {/* Slot 8: Quick New Version (Official Crafting Table) */}
         <button
           type="button"
           onClick={onOpenNewModal}
@@ -325,29 +323,31 @@ export function HotbarCartridgeBar({
           aria-label="新建游戏版本"
           className="mc-hotbar-slot flex flex-col items-center justify-center gap-0.5"
         >
-          <span className="absolute top-0.5 left-1 font-mono text-[9px] font-bold text-white/45">
+          <span className="absolute top-0.5 left-1 font-mono text-[9px] font-bold text-white/60">
             8
           </span>
-          <Plus className="h-4 w-4 text-emerald-400" />
-          <span className="text-[9px] font-bold text-white/75">新建</span>
+          <McSpriteIcon name="crafting_table" size={22} />
+          <span className="text-[9px] font-extrabold text-white drop-shadow-[1px_1px_0_#000]">
+            新建
+          </span>
         </button>
 
-        {/* Slot 9: All-Versions Inventory Vault (`≡`) */}
+        {/* Slot 9: All Versions (Official Chest) */}
         <button
           type="button"
           onClick={() => setVaultOpen(!vaultOpen)}
-          title="展开全部版本盒与整合包导入"
-          aria-label="全部版本盒"
+          title="全部版本"
+          aria-label="全部版本"
           className={`mc-hotbar-slot flex flex-col items-center justify-center gap-0.5 ${
             vaultOpen ? "is-selected" : ""
           }`}
         >
-          <span className="absolute top-0.5 left-1 font-mono text-[9px] font-bold text-white/45">
+          <span className="absolute top-0.5 left-1 font-mono text-[9px] font-bold text-white/60">
             9
           </span>
-          <LayoutGrid className="h-4 w-4 text-amber-300" />
-          <span className="text-[9px] font-bold text-white/75">
-            版本盒
+          <McSpriteIcon name="chest" size={22} />
+          <span className="text-[9px] font-extrabold text-white drop-shadow-[1px_1px_0_#000]">
+            全部
           </span>
         </button>
       </div>

@@ -121,7 +121,20 @@ pub fn parse_mrpack<R: Read + Seek>(
         let is_optional = client_env == "optional";
         let clean_path = sanitize_archive_rel_path(&f.path)?;
 
+        let clean_sha1 = f
+            .hashes
+            .sha1
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        let clean_sha512 = f
+            .hashes
+            .sha512
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| s.len() == 128 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+
         // Security guard: block http://, file://, loopback, and private RFC1918 URLs (SSRF)!
+        // Note: Modrinth `.mrpack` v1 legally allows `"downloads": []` for third-party-restricted
+        // files as long as a valid content hash (`sha1`/`sha512`) is provided for CAS/watcher capture.
         let mut safe_urls = Vec::new();
         for u in &f.downloads {
             if is_safe_public_https_url(u) {
@@ -131,9 +144,16 @@ pub fn parse_mrpack<R: Read + Seek>(
             }
         }
         if safe_urls.is_empty() {
-            return Err(AppError::Validation(format!(
-                "安全拦截：.mrpack 文件 '{clean_path}' 不包含合法公网 HTTPS 下载地址"
-            )));
+            if !f.downloads.is_empty() {
+                return Err(AppError::Validation(format!(
+                    "安全拦截：.mrpack 文件 '{clean_path}' 不包含合法公网 HTTPS 下载地址"
+                )));
+            }
+            if clean_sha1.is_none() && clean_sha512.is_none() {
+                return Err(AppError::Validation(format!(
+                    ".mrpack 受限文件 '{clean_path}' 同时缺少下载地址与校验哈希"
+                )));
+            }
         }
 
         if is_optional {
@@ -155,16 +175,8 @@ pub fn parse_mrpack<R: Read + Seek>(
             target_relative_path: clean_path,
             source: ModpackRemoteSource::DirectUrls {
                 urls: safe_urls,
-                sha1: f
-                    .hashes
-                    .sha1
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())),
-                sha512: f
-                    .hashes
-                    .sha512
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .filter(|s| s.len() == 128 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+                sha1: clean_sha1,
+                sha512: clean_sha512,
                 size: f.file_size,
             },
             optional: is_optional,

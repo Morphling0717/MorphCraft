@@ -4,6 +4,7 @@ use sqlx::Row;
 
 use crate::Database;
 use crate::storage_dao::cas_blob_dao::{CasBlobRow, row_to_cas_blob};
+use crate::storage_dao::fs_cache_dao::FsFileCacheRow;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstanceFileRow {
@@ -33,7 +34,7 @@ impl Database {
              ORDER BY relative_path ASC",
         )
         .bind(instance_id)
-        .fetch_all(self.pool())
+        .fetch_all(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(rows.into_iter().map(row_to_instance_file).collect())
@@ -63,7 +64,7 @@ impl Database {
             .bind(instance_id)
             .bind(lower_bound)
             .bind(upper_bound)
-            .fetch_all(self.pool())
+            .fetch_all(self.read_pool())
             .await
             .map_err(|e| AppError::Database(e.to_string()))?
         } else {
@@ -81,7 +82,7 @@ impl Database {
                  ORDER BY f.relative_path ASC",
             )
             .bind(instance_id)
-            .fetch_all(self.pool())
+            .fetch_all(self.read_pool())
             .await
             .map_err(|e| AppError::Database(e.to_string()))?
         };
@@ -117,7 +118,7 @@ impl Database {
         )
         .bind(instance_id)
         .bind(relative_path)
-        .fetch_optional(self.pool())
+        .fetch_optional(self.read_pool())
         .await
         .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(row.map(row_to_instance_file))
@@ -125,6 +126,19 @@ impl Database {
 
     pub async fn upsert_instance_file(&self, row: &InstanceFileRow) -> AppResult<()> {
         let mut tx = self.begin_immediate().await?;
+        if cfg!(any(target_os = "windows", target_os = "macos")) {
+            sqlx::query(
+                "DELETE FROM instance_files
+                 WHERE instance_id = ? AND relative_path = ? COLLATE NOCASE AND relative_path != ?",
+            )
+            .bind(&row.instance_id)
+            .bind(&row.relative_path)
+            .bind(&row.relative_path)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+
         let changed_or_new: bool = if row.origin != "p2p_sync" {
             let prev: Option<(String, i64)> = sqlx::query_as(
                 "SELECT blob_sha256, enabled FROM instance_files WHERE instance_id = ? AND relative_path = ?",
@@ -144,32 +158,103 @@ impl Database {
             false
         };
 
-        sqlx::query(
-            "INSERT INTO instance_files
-             (instance_id, relative_path, blob_sha256, link_mode, enabled, origin, version_locked, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(instance_id, relative_path) DO UPDATE SET
-              blob_sha256 = excluded.blob_sha256,
-              link_mode = excluded.link_mode,
-              enabled = excluded.enabled,
-              origin = excluded.origin,
-              version_locked = excluded.version_locked,
-              updated_at = excluded.updated_at",
-        )
-        .bind(&row.instance_id)
-        .bind(&row.relative_path)
-        .bind(&row.blob_sha256)
-        .bind(&row.link_mode)
-        .bind(i64::from(row.enabled))
-        .bind(&row.origin)
-        .bind(i64::from(row.version_locked))
-        .bind(row.updated_at)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| AppError::Database(e.to_string()))?;
+        upsert_instance_file_tx(&mut tx, row).await?;
 
         if changed_or_new {
             clear_peer_sync_fingerprint_tx(&mut tx, &row.instance_id).await?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Commits a batch of `InstanceFileRow` + `FsFileCacheRow` + obsolete path removals inside ONE
+    /// `BEGIN IMMEDIATE` transaction (eliminating 400–1,200 separate commits during pack deploy/sync).
+    pub async fn commit_instance_files_and_cache_batch(
+        &self,
+        instance_id: &str,
+        file_upserts: &[InstanceFileRow],
+        cache_upserts: &[FsFileCacheRow],
+        deleted_file_paths: &[String],
+        deleted_cache_paths: &[String],
+        clear_peer_sync: bool,
+    ) -> AppResult<()> {
+        if file_upserts.is_empty()
+            && cache_upserts.is_empty()
+            && deleted_file_paths.is_empty()
+            && deleted_cache_paths.is_empty()
+            && !clear_peer_sync
+        {
+            return Ok(());
+        }
+
+        let mut tx = self.begin_immediate().await?;
+        for rel in deleted_file_paths {
+            sqlx::query("DELETE FROM instance_files WHERE instance_id = ? AND relative_path = ?")
+                .bind(instance_id)
+                .bind(rel)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        for rel in deleted_cache_paths {
+            sqlx::query("DELETE FROM fs_file_cache WHERE instance_id = ? AND relative_path = ?")
+                .bind(instance_id)
+                .bind(rel)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        for row in file_upserts {
+            if cfg!(any(target_os = "windows", target_os = "macos")) {
+                sqlx::query(
+                    "DELETE FROM instance_files
+                     WHERE instance_id = ? AND relative_path = ? COLLATE NOCASE AND relative_path != ?",
+                )
+                .bind(&row.instance_id)
+                .bind(&row.relative_path)
+                .bind(&row.relative_path)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            }
+            upsert_instance_file_tx(&mut tx, row).await?;
+        }
+        for c in cache_upserts {
+            sqlx::query(
+                "INSERT INTO fs_file_cache
+                 (instance_id, relative_path, dev_id, ino, file_size, mtime_ms,
+                  blob_sha256, detected_ext, parse_error, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(instance_id, relative_path) DO UPDATE SET
+                  dev_id = excluded.dev_id,
+                  ino = excluded.ino,
+                  file_size = excluded.file_size,
+                  mtime_ms = excluded.mtime_ms,
+                  blob_sha256 = excluded.blob_sha256,
+                  detected_ext = excluded.detected_ext,
+                  parse_error = excluded.parse_error,
+                  updated_at = excluded.updated_at",
+            )
+            .bind(&c.instance_id)
+            .bind(&c.relative_path)
+            .bind(c.dev_id)
+            .bind(c.ino)
+            .bind(c.file_size)
+            .bind(c.mtime_ms)
+            .bind(&c.blob_sha256)
+            .bind(&c.detected_ext)
+            .bind(&c.parse_error)
+            .bind(c.updated_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+
+        if clear_peer_sync {
+            clear_peer_sync_fingerprint_tx(&mut tx, instance_id).await?;
         }
 
         tx.commit()
@@ -290,12 +375,25 @@ impl Database {
             return Ok(true);
         }
         let mut tx = self.begin_immediate().await?;
-        sqlx::query("DELETE FROM instance_files WHERE instance_id = ? AND relative_path = ?")
+        if cfg!(any(target_os = "windows", target_os = "macos")) {
+            sqlx::query(
+                "DELETE FROM instance_files
+                 WHERE instance_id = ? AND relative_path = ? COLLATE NOCASE AND relative_path != ?",
+            )
             .bind(instance_id)
             .bind(new_relative_path)
+            .bind(old_relative_path)
             .execute(&mut *tx)
             .await
             .map_err(|e| AppError::Database(e.to_string()))?;
+        } else {
+            sqlx::query("DELETE FROM instance_files WHERE instance_id = ? AND relative_path = ?")
+                .bind(instance_id)
+                .bind(new_relative_path)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| AppError::Database(e.to_string()))?;
+        }
         let res = sqlx::query(
             "UPDATE instance_files
              SET relative_path = ?, updated_at = ?
@@ -328,43 +426,36 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(res.rows_affected() > 0)
     }
+}
 
-    pub async fn replace_all_instance_files(
-        &self,
-        instance_id: &str,
-        files: &[InstanceFileRow],
-    ) -> AppResult<()> {
-        let mut tx = self.begin_immediate().await?;
-        sqlx::query("DELETE FROM instance_files WHERE instance_id = ?")
-            .bind(instance_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| AppError::Database(e.to_string()))?;
-
-        for row in files {
-            sqlx::query(
-                "INSERT INTO instance_files
-                 (instance_id, relative_path, blob_sha256, link_mode, enabled, origin, version_locked, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(&row.instance_id)
-            .bind(&row.relative_path)
-            .bind(&row.blob_sha256)
-            .bind(&row.link_mode)
-            .bind(i64::from(row.enabled))
-            .bind(&row.origin)
-            .bind(i64::from(row.version_locked))
-            .bind(row.updated_at)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        }
-        clear_peer_sync_fingerprint_tx(&mut tx, instance_id).await?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        Ok(())
-    }
+async fn upsert_instance_file_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    row: &InstanceFileRow,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO instance_files
+         (instance_id, relative_path, blob_sha256, link_mode, enabled, origin, version_locked, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(instance_id, relative_path) DO UPDATE SET
+          blob_sha256 = excluded.blob_sha256,
+          link_mode = excluded.link_mode,
+          enabled = excluded.enabled,
+          origin = excluded.origin,
+          version_locked = excluded.version_locked,
+          updated_at = excluded.updated_at",
+    )
+    .bind(&row.instance_id)
+    .bind(&row.relative_path)
+    .bind(&row.blob_sha256)
+    .bind(&row.link_mode)
+    .bind(i64::from(row.enabled))
+    .bind(&row.origin)
+    .bind(i64::from(row.version_locked))
+    .bind(row.updated_at)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| AppError::Database(e.to_string()))?;
+    Ok(())
 }
 
 pub(crate) async fn clear_peer_sync_fingerprint_tx(

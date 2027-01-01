@@ -241,7 +241,7 @@ async fn recover_interrupted_jobs_clears_stale_install_job_blob_refs_so_gc_recla
     assert!(db.has_running_install_jobs().await.unwrap());
     assert_eq!(gc_cas_blobs(&db, &paths, 0).await.unwrap().deleted_blobs, 0);
 
-    drop(db);
+    db.close().await;
     let db_reopened = Database::connect_and_migrate(&paths.db_file, &paths.backups_dir)
         .await
         .unwrap();

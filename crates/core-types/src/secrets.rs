@@ -11,10 +11,28 @@ use zeroize::Zeroizing;
 /// - Official CI or local `.env.local` (ignored by Git) injects values via `option_env!`.
 /// - Runtime Geek Mode overrides (stored in OS Keyring / encrypted store) take highest precedence.
 /// - Without a CurseForge API key, MorphCraft seamlessly uses the key-free `MCIM` mirror.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct AppSecrets {
     runtime_ms_client_id: Option<Zeroizing<String>>,
     runtime_curseforge_api_key: Option<Zeroizing<String>>,
+}
+
+impl std::fmt::Debug for AppSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppSecrets")
+            .field(
+                "runtime_ms_client_id",
+                &self.runtime_ms_client_id.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "runtime_curseforge_api_key",
+                &self
+                    .runtime_curseforge_api_key
+                    .as_ref()
+                    .map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -122,5 +140,9 @@ mod tests {
 
         secrets.set_runtime_curseforge_api_key(Some("cf-test-key".to_string()));
         assert_eq!(secrets.curseforge_api_key(), Some("cf-test-key"));
+        let dbg = format!("{secrets:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("custom-client-id"));
+        assert!(!dbg.contains("cf-test-key"));
     }
 }
