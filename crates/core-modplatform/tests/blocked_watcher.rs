@@ -2,7 +2,6 @@ mod common;
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -74,6 +73,7 @@ async fn blocked_download_watcher_captures_browser_renamed_copy_and_survives_tra
         let _ = fs::remove_file(&crdownload);
         #[cfg(windows)]
         {
+            use std::io::Write;
             use std::os::windows::fs::OpenOptionsExt;
             let mut locked_file = fs::OpenOptions::new()
                 .create(true)

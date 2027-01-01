@@ -54,10 +54,10 @@ jobs:
         run: git diff --exit-code -- src/bindings.ts
 
       - name: Run Clippy (default features)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
 
       - name: Run Clippy (standalone custom-protocol feature)
-        run: cargo clippy --workspace --all-targets --features morphcraft-tauri/custom-protocol -- -D warnings
+        run: cargo clippy --workspace --all-targets --keep-going --features morphcraft-tauri/custom-protocol -- -D warnings
 
   unix-clippy-and-test:
     name: Linux Unix-Path Clippy & Rust Tests
@@ -84,10 +84,10 @@ jobs:
           cargo test --workspace
 
       - name: Run Clippy on Linux (Unix paths, default features)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
 
       - name: Run Clippy on Linux (Unix paths, custom-protocol feature)
-        run: cargo clippy --workspace --all-targets --features morphcraft-tauri/custom-protocol -- -D warnings
+        run: cargo clippy --workspace --all-targets --keep-going --features morphcraft-tauri/custom-protocol -- -D warnings
 
   cross-platform-build:
     name: Build (${{ matrix.label }})
