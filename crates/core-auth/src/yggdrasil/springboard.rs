@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use core_net::verify_file_sha256;
 use core_types::{AppError, AppResult};
+#[cfg(target_os = "windows")]
 use tracing::warn;
 use uuid::Uuid;
 

@@ -2,7 +2,9 @@
 //! and 5-gate zero-trust room environment sync Tauri IPC commands.
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+#[cfg(target_os = "windows")]
+use std::sync::OnceLock;
 
 use core_launcher::{LaunchTargetOverride, RunningInstanceInfo};
 use core_p2p::{
@@ -12,6 +14,7 @@ use core_p2p::{
     save_p2p_settings,
 };
 use core_types::{AppError, TaskKind, UiErrorPayload};
+#[cfg(target_os = "windows")]
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;

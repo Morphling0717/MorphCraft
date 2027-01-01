@@ -1,5 +1,6 @@
 use std::path::Path;
 
+#[cfg(target_os = "windows")]
 use tracing::{debug, info};
 
 /// Known Chinese remote-desktop / emulator virtual display drivers filtered out during GPU inventory.
