@@ -227,10 +227,7 @@ pub fn is_safe_redirect_hop(initial: &Url, target: &Url) -> bool {
         }
     }
 
-    if initial_host_public && !target_host_public {
-        return false;
-    }
-    true
+    !(initial_host_public && !target_host_public)
 }
 
 fn is_always_blocked_http_v4(v4: std::net::Ipv4Addr) -> bool {

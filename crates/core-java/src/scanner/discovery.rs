@@ -225,12 +225,8 @@ pub fn is_blacklisted_java_path(path: &Path) -> bool {
     {
         return true;
     }
-    if let Some(bin_dir) = path.parent()
-        && bin_dir.join("ikvm.properties").exists()
-    {
-        return true;
-    }
-    false
+    path.parent()
+        .is_some_and(|bin_dir| bin_dir.join("ikvm.properties").exists())
 }
 
 #[cfg(target_os = "windows")]

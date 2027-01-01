@@ -175,18 +175,15 @@ pub fn contains_exclamation_mark(path: &Path) -> bool {
 /// (`FILE_ATTRIBUTE_REPARSE_POINT` + `IO_REPARSE_TAG_CLOUD` `0x9000_0000..=0x9000_FFFF`
 /// or `FILE_ATTRIBUTE_RECALL_ON_*`) and path heuristics across all platforms.
 pub fn is_cloud_sync_path(path: &Path) -> bool {
-    if has_cloud_path_segment(path) {
-        return true;
-    }
-
     #[cfg(target_os = "windows")]
     {
-        if has_windows_cloud_reparse_ancestor(path) {
-            return true;
-        }
+        has_cloud_path_segment(path) || has_windows_cloud_reparse_ancestor(path)
     }
 
-    false
+    #[cfg(not(target_os = "windows"))]
+    {
+        has_cloud_path_segment(path)
+    }
 }
 
 fn has_cloud_path_segment(path: &Path) -> bool {

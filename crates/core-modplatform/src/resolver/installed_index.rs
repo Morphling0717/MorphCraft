@@ -12,15 +12,12 @@ fn is_resolution_token(part: &str) -> bool {
     {
         return matches!(val, 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048);
     }
-    if let Some((a, b)) = part.split_once('x')
-        && !a.is_empty()
-        && !b.is_empty()
-        && a.bytes().all(|c| c.is_ascii_digit())
-        && b.bytes().all(|c| c.is_ascii_digit())
-    {
-        return true;
-    }
-    false
+    part.split_once('x').is_some_and(|(a, b)| {
+        !a.is_empty()
+            && !b.is_empty()
+            && a.bytes().all(|c| c.is_ascii_digit())
+            && b.bytes().all(|c| c.is_ascii_digit())
+    })
 }
 
 fn is_version_like_token(part: &str) -> bool {

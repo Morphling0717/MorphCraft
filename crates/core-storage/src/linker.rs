@@ -416,17 +416,12 @@ pub fn paths_refer_to_same_physical_file(a: &Path, b: &Path) -> bool {
     {
         return true;
     }
-    if let (Some(pa), Some(pb), Some(na), Some(nb)) =
-        (a.parent(), b.parent(), a.file_name(), b.file_name())
-        && pa == pb
-        && na
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&nb.to_string_lossy())
-        && cfg!(any(target_os = "windows", target_os = "macos"))
-    {
-        return true;
-    }
-    false
+    cfg!(any(target_os = "windows", target_os = "macos"))
+        && matches!(
+            (a.parent(), b.parent(), a.file_name(), b.file_name()),
+            (Some(pa), Some(pb), Some(na), Some(nb))
+                if pa == pb && na.to_string_lossy().eq_ignore_ascii_case(&nb.to_string_lossy())
+        )
 }
 
 /// Safely renames `from -> to`, handling case-only filename changes on Windows NTFS / macOS APFS

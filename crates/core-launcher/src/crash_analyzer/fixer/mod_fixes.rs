@@ -355,14 +355,11 @@ fn matches_exact_mod_candidate(platform: PlatformSource, slug: &str, needle: &st
         return true;
     }
     let dict = McmodDictionary::global();
-    if let Some(entry) = dict.enrich(false, platform, &s, None)
-        && entry.mod_ids.iter().any(|m| {
+    dict.enrich(false, platform, &s, None).is_some_and(|entry| {
+        entry.mod_ids.iter().any(|m| {
             m.eq_ignore_ascii_case(&n) || m.replace(['-', '_'], "") == n.replace(['-', '_'], "")
         })
-    {
-        return true;
-    }
-    false
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

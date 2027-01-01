@@ -8,10 +8,7 @@ pub(super) fn is_redactable_ipv4(ip: &str) -> bool {
     if parts[0] == 127 || (parts[0] == 0 && parts[1] == 0 && parts[2] == 0 && parts[3] == 0) {
         return false;
     }
-    if parts[0] <= 2 && !(parts[0] == 1 && (parts[1] == 1 || parts[1] == 0)) {
-        return false;
-    }
-    true
+    !(parts[0] <= 2 && !(parts[0] == 1 && (parts[1] == 1 || parts[1] == 0)))
 }
 
 pub(super) fn build_home_path_variants(home: &Path) -> Vec<String> {

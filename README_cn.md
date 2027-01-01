@@ -51,7 +51,7 @@ MorphCraft 是一款面向 **Minecraft: Java Edition** 的开源跨平台启动�
 
 ### 环境要求
 
-- [Rust](https://rustup.rs/) 1.85 及以上（stable 工具链，Edition 2024）
+- [Rust](https://rustup.rs/) 1.88 及以上（stable 工具链，Edition 2024）
 - [Node.js](https://nodejs.org/) 22 及以上与 [pnpm](https://pnpm.io/)
 - [Tauri v2 系统编译依赖](https://v2.tauri.app/start/prerequisites/)
 

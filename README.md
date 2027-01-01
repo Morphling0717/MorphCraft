@@ -51,7 +51,7 @@ Grab the latest release from **[GitHub Releases](https://github.com/Morphling071
 
 ### Prerequisites
 
-- [Rust](https://rustup.rs/) 1.85+ (stable toolchain, Edition 2024)
+- [Rust](https://rustup.rs/) 1.88+ (stable toolchain, Edition 2024)
 - [Node.js](https://nodejs.org/) 22+ and [pnpm](https://pnpm.io/)
 - Platform WebView build dependencies listed in the [Tauri v2 Prerequisites](https://v2.tauri.app/start/prerequisites/)
 

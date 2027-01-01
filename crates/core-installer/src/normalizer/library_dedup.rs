@@ -104,10 +104,7 @@ pub(super) fn apply_cross_era_coordinate_supersession(
         {
             return true;
         }
-        if has_modern_oshi_replacement && c.is("oshi-project", "oshi-core") {
-            return true;
-        }
-        false
+        has_modern_oshi_replacement && c.is("oshi-project", "oshi-core")
     };
 
     libs.retain(|l| !is_superseded(&l.name));

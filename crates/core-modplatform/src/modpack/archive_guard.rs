@@ -130,15 +130,10 @@ pub fn sanitize_archive_rel_path(raw: &str) -> AppResult<String> {
 
 /// Checks whether a ZIP entry represents a POSIX symlink (`S_IFLNK` or zip crate symlink helper).
 pub fn is_zip_entry_symlink<R: Read>(entry: &ZipFile<'_, R>) -> bool {
-    if entry.is_symlink() {
-        return true;
-    }
-    if let Some(mode) = entry.unix_mode()
-        && (mode & 0o170000) == 0o120000
-    {
-        return true;
-    }
-    false
+    entry.is_symlink()
+        || entry
+            .unix_mode()
+            .is_some_and(|mode| (mode & 0o170000) == 0o120000)
 }
 
 /// Layer 5: Walks every existing ancestor directory between `root` and `target` on disk,
